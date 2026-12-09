@@ -1,0 +1,58 @@
+// Fonction serverless Vercel : marché BTC-EUR pour le Plan Bitcoin.
+// Same-origin (/api/btc), sans clé. Réponse : { price, ma200, mayer, ath, athAt }.
+// Bougies quotidiennes Coinbase Exchange (300 max par appel) : toute l'histoire
+// BTC-EUR (depuis avril 2015) pour l'ATH, les 200 dernières pour la MM200. Le cours
+// spot Coinbase remplace la dernière clôture s'il répond. Cache CDN 6 h.
+
+import { marketFromCandles } from '../src/btcplan.js';
+
+const DAY = 86400;
+const WINDOW = 300 * DAY;
+const START = Date.UTC(2015, 3, 1) / 1000;
+const HEADERS = { Accept: 'application/json', 'User-Agent': 'nexus-budget' };
+
+const fetchWindow = async (start, end) => {
+  const url = 'https://api.exchange.coinbase.com/products/BTC-EUR/candles?granularity=86400'
+    + `&start=${new Date(start * 1000).toISOString()}&end=${new Date(end * 1000).toISOString()}`;
+  const r = await fetch(url, { headers: HEADERS });
+  if (!r.ok) throw new Error(`candles ${r.status}`);
+  const j = await r.json();
+  if (!Array.isArray(j)) throw new Error('candles: format');
+  return j;
+};
+
+export default async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const now = Math.floor(Date.now() / 1000);
+
+  // Fenêtres du plus récent au plus ancien ; la plus récente est indispensable (MM200).
+  const windows = [];
+  for (let end = now; end > START; end -= WINDOW) windows.push([Math.max(START, end - WINDOW), end]);
+
+  const candles = [];
+  try {
+    candles.push(...await fetchWindow(...windows[0]));
+  } catch {
+    return res.status(502).json({ error: 'Coinbase indisponible' });
+  }
+  // Le reste par lots de 4 (limite publique Coinbase) ; une fenêtre en échec est ignorée.
+  for (let i = 1; i < windows.length; i += 4) {
+    const batch = await Promise.all(windows.slice(i, i + 4).map(w => fetchWindow(...w).catch(() => [])));
+    batch.forEach(b => candles.push(...b));
+  }
+
+  const market = marketFromCandles(candles);
+  try {
+    const r = await fetch('https://api.coinbase.com/v2/prices/BTC-EUR/spot', { headers: HEADERS });
+    const p = r.ok ? Number.parseFloat((await r.json())?.data?.amount) : NaN;
+    if (Number.isFinite(p)) {
+      market.price = p;
+      market.mayer = market.ma200 ? p / market.ma200 : null;
+    }
+  } catch {
+    /* repli sur la dernière clôture */
+  }
+
+  res.setHeader('Cache-Control', 's-maxage=21600, stale-while-revalidate=86400');
+  return res.status(200).json(market);
+}
