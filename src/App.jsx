@@ -2035,6 +2035,20 @@ export default function NexusUltimateCloud() {
                         <DragHandle />
                       </div>
                     </div>
+                    {btcAsset && (() => {
+                      // Même raccourci que « Mon DCA Bourse » sur la ligne PEA : libellé selon le conseil du moment.
+                      const adv = btcView?.advice;
+                      const label = !btcView ? 'Configurer mon Plan Bitcoin'
+                        : adv?.sell?.eur > 0 ? `Prise de profit conseillée : ${eurFmt(adv.sell.eur)}`
+                          : adv?.renfort?.amount > 0 ? `Renfort conseillé : ${eurFmt(adv.renfort.amount + (adv.zoneRes?.amount || 0))}`
+                            : adv && !adv.dcaValidated && adv.dca > 0 ? `DCA du mois : ${eurFmt(adv.dca)}${adv.zone && adv.zone.id !== 'normal' ? ` · ${adv.zone.label}` : ''}`
+                              : 'Mon Plan Bitcoin';
+                      return (
+                        <button onClick={(e) => { e.stopPropagation(); goTab('crypto'); setCryptoView(btcView ? 'btc' : 'list'); }} className="mt-3 w-full py-2.5 rounded-chip border border-orange-500/30 text-[11px] font-semibold uppercase text-orange-300 hover:bg-orange-500/10 flex items-center justify-center gap-1">
+                          {label} <ChevronRight size={14} />
+                        </button>
+                      );
+                    })()}
                   </div>
                 </DraggableItem>
               ) : (
