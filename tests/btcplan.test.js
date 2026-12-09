@@ -455,3 +455,22 @@ test('updateOrder : réenregistrer un ordre renfort dont les paliers ne sont pas
   assert.deepEqual([...fixed.cycle.buyDone].sort(), [0.4, 0.55]);
   assert.equal(currentAdvice(fixed, c).renfort.amount, 0);
 });
+
+test('removeOrder : supprimer l\'ordre qui portait un renfort réarme ses paliers (bug du 9/12/2026)', () => {
+  const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
+  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, c.market));
+  p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 100, btc: 0.0023, parts: { dca: 45, renfort: 55, libre: 0 } });
+  assert.deepEqual([...p.cycle.buyDone].sort(), [0.4, 0.55]);
+  const after = removeOrder(p, p.orders[0].id);
+  assert.deepEqual(after.cycle.buyDone, []);
+  assert.equal(after.cycle.buyBase, null);
+  assert.equal(currentAdvice(after, c).renfort.amount, 60);
+});
+
+test('removeOrder : un palier coché dans les Réglages (sans ordre) reste marqué', () => {
+  const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
+  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0, buyDone: [0.4] }, 0, c.market));
+  p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 45, btc: 0.001 });
+  const after = removeOrder(p, p.orders[0].id);
+  assert.deepEqual(after.cycle.buyDone, [0.4]);
+});

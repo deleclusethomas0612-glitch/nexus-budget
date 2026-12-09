@@ -460,13 +460,28 @@ export const updateOrder = (plan, ctx, id, { date, eur, btc, price, fee, parts, 
 };
 
 // Supprime un ordre. null si la quantité deviendrait négative à une date quelconque.
-// Les paliers restent marqués (on les décoche dans les Réglages).
+// Les paliers que portait cet ordre (et aucun autre) sont réarmés : supprimer l'ordre du
+// renfort, c'est que le renfort n'a pas eu lieu (bug du 9/12/2026). Un palier coché dans
+// les Réglages sans ordre reste marqué.
 export const removeOrder = (plan, id) => {
   const p = migratePlan(plan);
-  if (!p?.orders.some(x => x.id === id)) return null;
+  const o = p?.orders.find(x => x.id === id);
+  if (!o) return null;
   const orders = p.orders.filter(x => x.id !== id);
   if (ordersStats(orders).minQty < -EPS) return null;
-  return bare({ ...p, orders });
+  const carried = (key, v) => orders.some(x => (x[key] || []).includes(v));
+  let cycle = p.cycle || {};
+  const dropTiers = (o.tiers || []).filter(dd => !carried('tiers', dd));
+  if (dropTiers.length) {
+    const buyDone = (cycle.buyDone || []).filter(dd => !dropTiers.includes(dd));
+    cycle = { ...cycle, buyDone, buyBase: buyDone.length ? cycle.buyBase : null };
+  }
+  const dropMults = (o.mults || []).filter(m => !carried('mults', m));
+  if (dropMults.length) {
+    const sellDone = (cycle.sellDone || []).filter(m => !dropMults.includes(m));
+    cycle = { ...cycle, sellDone, sellBase: sellDone.length ? cycle.sellBase : null };
+  }
+  return bare({ ...p, orders, cycle });
 };
 
 // Réglages : DCA de base, réserve actuelle voulue (→ réserve de départ recalculée),
