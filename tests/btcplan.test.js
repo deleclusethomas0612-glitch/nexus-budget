@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan, keptStats, updatePlan, historyFromCandles,
-  migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict,
+  migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, orderFee,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -175,7 +175,7 @@ test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value 
   assert.equal(s.proceeds, 6000);
   close(s.realized, 1500);
   close(s.soldQty, 0.1);
-  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0 });
+  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0, fees: 0 });
 });
 
 test('addOrder dca en zone Cher : non-investi en réserve, mois pointé avec sa zone', () => {
@@ -263,4 +263,16 @@ test('migratePlan : garde une copie des chiffres v1 (pru, soldQty, months)', () 
   const m = migratePlan({ ...mk(), soldQty: 0.01 });
   assert.equal(m.v1.pru, 48200);
   assert.equal(m.v1.soldQty, 0.01);
+});
+
+test('frais par déduction : achat = € payés − BTC × cours ; vente = BTC × cours − € encaissés ; total dans ordersStats', () => {
+  assert.equal(orderFee({ side: 'buy', eur: 101.5, btc: 0.002, price: 50000 }), 1.5);
+  assert.equal(orderFee({ side: 'sell', eur: 98, btc: 0.002, price: 50000 }), 2);
+  assert.equal(orderFee({ side: 'buy', eur: 99, btc: 0.002, price: 50000 }), 0);
+  assert.equal(orderFee({ side: 'buy', eur: 100, btc: 0.002 }), null);
+  const p = addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 101.5, btc: 0.002, kind: 'libre', price: 50000 });
+  assert.equal(p.orders[0].price, 50000);
+  close(ordersStats(p.orders).fees, 1.5);
+  const u = updateOrder(p, 1, { date: '2026-01-02', eur: 102, btc: 0.002, price: 50000 });
+  close(ordersStats(u.orders).fees, 2);
 });

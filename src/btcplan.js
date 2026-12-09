@@ -200,12 +200,23 @@ export const bare = (p) => {
 
 const chrono = (orders) => [...(orders || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : num(a.id) - num(b.id)));
 
+// Frais Coinbase par déduction : tout ce qui n'est pas du Bitcoin est des frais.
+// Achat : € payés − BTC reçus × cours ; vente : BTC vendus × cours − € encaissés.
+// `price` = cours BTC figé dans l'ordre à la saisie (null → frais inconnus).
+export const orderFee = (o) => {
+  const price = num(o?.price), e = num(o?.eur), b = num(o?.btc);
+  if (!(price > 0) || !(b > 0)) return null;
+  const fee = o.side === 'sell' ? b * price - e : e - b * price;
+  return Math.max(0, Math.round(fee * 100) / 100);
+};
+
 // Quantité, PRU (coût moyen pondéré ; une vente retire btc × PRU du coût), investi,
 // encaissé, plus-value réalisée, BTC vendus.
 export const ordersStats = (orders) => {
-  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0;
+  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0, fees = 0;
   for (const o of chrono(orders)) {
     const e = num(o.eur), b = num(o.btc);
+    fees += orderFee(o) || 0;
     if (o.side === 'sell') {
       const pru = qty > EPS ? cost / qty : 0;
       cost -= b * pru;
@@ -222,7 +233,7 @@ export const ordersStats = (orders) => {
   }
   if (Math.abs(qty) < EPS) qty = 0;
   // minQty : plus bas solde au fil des dates (< 0 = une vente précède les achats).
-  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty };
+  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty, fees };
 };
 
 // Plan enrichi des champs dérivés (pru, soldQty, months) attendus par les règles.
@@ -248,7 +259,7 @@ const reserveDeltaFor = (reserve, dcaBase, kind, eur) => {
 };
 
 // Ajoute un ordre. null si invalide (montants négatifs, vente au-delà de la quantité).
-export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre', ref = null }) => {
+export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre', ref = null, price = null }) => {
   const e = num(eur), b = num(btc);
   if (e < 0 || b < 0 || !date) return null;
   // Achat payé sans BTC reçu, ou vente sans BTC : incohérent (gonflerait le PRU / le réalisé).
@@ -257,7 +268,7 @@ export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre
   const stats = ordersStats(p.orders);
   const reserve = Math.max(0, num(p.reserve));
   const delta = reserveDeltaFor(reserve, p.dcaBase, kind, e);
-  const order = { id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b, kind, ref, reserveDelta: delta };
+  const order = { id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b, kind, ref, reserveDelta: delta, price: num(price) > 0 ? num(price) : null };
   if (kind === 'dca') {
     const advice = monthAdvice(p, market);
     order.planned = advice.amount;
@@ -272,7 +283,7 @@ export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre
 };
 
 // Corrige date / € / BTC d'un ordre (type et contexte inchangés). null si invalide.
-export const updateOrder = (plan, id, { date, eur, btc }) => {
+export const updateOrder = (plan, id, { date, eur, btc, price }) => {
   const p = migratePlan(plan);
   const o = p?.orders.find(x => x.id === id);
   const e = num(eur), b = num(btc);
@@ -280,7 +291,7 @@ export const updateOrder = (plan, id, { date, eur, btc }) => {
   if (o.side === 'sell' ? b <= 0 : (e > 0 && b <= 0)) return null;
   const reserve0 = Math.max(0, num(p.reserve) - num(o.reserveDelta));
   const delta = reserveDeltaFor(reserve0, p.dcaBase, o.kind, e);
-  const orders = p.orders.map(x => (x.id === id ? { ...x, date, eur: e, btc: b, reserveDelta: delta } : x));
+  const orders = p.orders.map(x => (x.id === id ? { ...x, date, eur: e, btc: b, reserveDelta: delta, price: num(price) > 0 ? num(price) : (x.price ?? null) } : x));
   if (ordersStats(orders).minQty < -EPS) return null;
   return { ...p, orders, reserve: Math.max(0, reserve0 + delta) };
 };

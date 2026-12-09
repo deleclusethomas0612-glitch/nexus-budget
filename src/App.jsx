@@ -10,7 +10,7 @@ import { supabase } from './supabase';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
   zoneFor, marketOrCache, syncCycle, pockets, monthAdvice, buyTiers, sellTiers, nextThresholds,
-  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare,
+  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee,
 } from './btcplan';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
@@ -1105,16 +1105,25 @@ export default function NexusUltimateCloud() {
     setModal({ open: true, type: 'btc_order', data: { kind: o.kind, ref: o.ref, editId: o.id } });
   };
 
+  // Cours BTC de référence d'un ordre (frais par déduction) : cours en direct si l'ordre
+  // est daté d'aujourd'hui, sinon clôture du jour dans l'historique ; null si inconnu.
+  const btcPriceOn = (date) => {
+    if (!date) return null;
+    if (date === btcToday) return btcView?.market?.price || null;
+    return (btcMarket?.history || []).find(h => h[0] === date)?.[1] ?? null;
+  };
+
   const btcOrderResult = () => {
     const { kind, ref, editId } = modal.data || {};
     if (!btcAsset?.plan || !kind) return null;
     const eur = toNum(form.eur), btc = toNum(form.btc);
     if (!(eur >= 0) || !(btc >= 0)) return null;
     const plan = migratePlan(btcAsset.plan);
-    if (editId) return updateOrder(plan, editId, { date: form.date, eur, btc });
+    const price = btcPriceOn(form.date);
+    if (editId) return updateOrder(plan, editId, { date: form.date, eur, btc, price });
     const market = btcView?.market || null;
     if (!market && kind !== 'libre') return null;
-    return addOrder(plan, market, { date: form.date, side: form.side, eur, btc, kind, ref });
+    return addOrder(plan, market, { date: form.date, side: form.side, eur, btc, kind, ref, price });
   };
 
   const handleBtcOrderSave = () => {
@@ -1921,6 +1930,7 @@ export default function NexusUltimateCloud() {
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Réalisé</p><p className="font-bold text-zinc-200">{sign(s.realized)}{eurFmt(Math.abs(s.realized))}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Détenu</p><p className="font-bold text-zinc-200">{btcFmt(s.qty)} BTC</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">PRU</p><p className="font-bold text-zinc-200">{s.pru > 0 ? eurFmt(s.pru) : '—'}</p></div>
+                    <div className="col-span-2"><p className="text-[11px] font-semibold uppercase text-zinc-400">Frais Coinbase payés</p><p className="font-bold text-zinc-200">{s.fees.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €{(s.invested + s.proceeds) > 0 && <span className="text-zinc-400 font-semibold"> · {(s.fees / (s.invested + s.proceeds) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des montants échangés</span>}</p></div>
                   </div>
                 </div>
               </div>
@@ -2109,7 +2119,7 @@ export default function NexusUltimateCloud() {
                           <span className={o.side === 'sell' ? 'text-red-300' : 'text-emerald-300'}>{pause ? (o.kind === 'dca' ? 'Pause' : 'Palier noté') : o.side === 'sell' ? 'Vente' : 'Achat'}</span>
                           <span className="text-zinc-500"> · {KIND[o.kind] || 'Libre'}{o.kind === 'renfort' ? ` −${Math.round(o.ref * 100)} %` : o.kind === 'profit' ? ` ×${o.ref}` : ''}</span>
                         </p>
-                        <p className="text-[11px] font-mono text-zinc-500">{o.date.split('-').reverse().join('/')}{!pause && ` · ${btcFmt(o.btc)} BTC · ${eurFmt(o.eur / o.btc)}/BTC`}</p>
+                        <p className="text-[11px] font-mono text-zinc-500">{o.date.split('-').reverse().join('/')}{!pause && ` · ${btcFmt(o.btc)} BTC · ${eurFmt(o.eur / o.btc)}/BTC`}{orderFee(o) != null && ` · frais ${orderFee(o).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €`}</p>
                       </div>
                       <div className="flex items-center gap-3">
                         <span className={`font-black italic ${o.side === 'sell' ? 'text-red-300' : 'text-zinc-100'}`}>{o.side === 'sell' ? '+' : '−'}{eurFmt(o.eur)}</span>
@@ -3165,6 +3175,23 @@ export default function NexusUltimateCloud() {
                           <input type="text" inputMode="decimal" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-orange-500 text-white" />
                         </div>
                       ))}
+                      {(() => {
+                        const refPrice = btcPriceOn(form.date);
+                        const e = toNum(form.eur), b = toNum(form.btc);
+                        if (!(b > 0) || !(e > 0)) return null;
+                        const fee = orderFee({ side: form.side, eur: e, btc: b, price: refPrice });
+                        return (
+                          <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-1">
+                            <p className="text-[11px] font-semibold uppercase text-zinc-500">Frais Coinbase (calculés par déduction)</p>
+                            {fee != null ? (
+                              <>
+                                <p className="text-lg font-black text-zinc-100">{fee.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} € <span className="text-sm text-zinc-400">· {(fee / e * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} %</span></p>
+                                <p className="text-xs font-semibold text-zinc-400 leading-snug">{sell ? `${btcFmt(b)} BTC × ${eurFmt(refPrice)} (cours du ${form.date === btcToday ? 'moment' : 'jour'}) − ${eurFmt(e)} encaissés` : `${eurFmt(e)} payés − ${btcFmt(b)} BTC × ${eurFmt(refPrice)} (cours du ${form.date === btcToday ? 'moment' : 'jour'})`}. Tout ce qui n'est pas du Bitcoin est compté comme frais.</p>
+                              </>
+                            ) : <p className="text-xs font-semibold text-zinc-400">Cours de ce jour indisponible : frais non calculés (touche MAJ cours, ou choisis une date de la dernière année).</p>}
+                          </div>
+                        );
+                      })()}
                       {eatsVault && <p className="text-xs font-bold text-amber-300 pl-2 leading-snug">⚠ Cette vente dépasse ta part active ({btcFmt(active)} BTC) : elle entame ton coffre, la moitié qu'on garde quoi qu'il arrive.</p>}
                       {before && after && r && (
                         <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-1 text-sm font-semibold text-zinc-300">
