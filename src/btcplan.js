@@ -158,43 +158,52 @@ export const newPlan = ({ pru, dcaBase, reserve, buyDone = [], sellDone = [] }, 
   },
 });
 
-// Réglages d'un plan existant : part du cycle synchronisé sur le marché actuel (les
-// cases cochées sont calculées sur cet ATH), garde months / soldQty.
-export const updatePlan = (plan, { pru, dcaBase, reserve, buyDone = [], sellDone = [] }, qty, market) => {
-  const base = syncCycle(derivePlan(plan), market);
-  const r = Math.max(0, num(reserve));
-  return bare({
-    ...base,
-    pru: num(pru),
-    dcaBase: num(dcaBase),
-    reserve: r,
-    cycle: {
-      ...base.cycle,
-      buyDone: [...buyDone],
-      sellDone: [...sellDone],
-      buyBase: buyDone.length ? (base.cycle?.buyBase ?? r) : null,
-      sellBase: sellDone.length ? (base.cycle?.sellBase ?? pockets(qty, base).active) : null,
-    },
-  });
-};
-
 const addOnce = (list, v) => (list || []).includes(v) ? list : [...(list || []), v];
 const EPS = 1e-12;
+const round2 = (n) => Math.round(n * 100) / 100;
 
-// --- JOURNAL DES ORDRES ---
+// --- JOURNAL DES ORDRES (v3 : un ordre ventilé en parts, réserve dérivée) ---
+// ordre = { id, date, side 'buy'|'sell', eur, btc, price,
+//           parts: { dca, renfort, profit, libre } (€, somme = eur),
+//           month ('YYYY-MM' si l'ordre valide le DCA du mois, sinon null),
+//           planned, zone, dcaBase (photo du DCA du mois), tiers: [dd], mults: [mult] }
+// ctx = { market, history: [[date, close, mayer]], today: 'YYYY-MM-DD' }
 
-// Plan v1 (champs stockés) → journal vide. Même référence si déjà migré.
-export const migratePlan = (plan) => {
-  if (!plan || Array.isArray(plan.orders)) return plan;
-  const { pru, soldQty, months, ...rest } = plan;
-  // Copie des chiffres v1 (non affichée) : rien n'est perdu au passage au journal.
-  return { ...rest, orders: [], v1: { pru: pru ?? null, soldQty: soldQty ?? null, months: months ?? null } };
+const emptyParts = () => ({ dca: 0, renfort: 0, profit: 0, libre: 0 });
+
+// Ordre v2 (kind / ref / reserveDelta) → v3.
+const normOrder = (o) => {
+  if (o.parts) return o;
+  const e = num(o.eur), kind = o.kind || 'libre';
+  const parts = { ...emptyParts(), [kind in emptyParts() ? kind : 'libre']: e };
+  const pause = kind === 'dca' && e === 0 && num(o.btc) === 0;
+  return {
+    id: o.id, date: o.date, side: o.side, eur: e, btc: num(o.btc), price: o.price ?? null, parts,
+    month: kind === 'dca' && (e > 0 || pause) ? (o.ref || o.date.slice(0, 7)) : null,
+    planned: o.planned ?? null, zone: o.zone ?? null, dcaBase: null,
+    tiers: kind === 'renfort' && o.ref != null ? [o.ref] : [],
+    mults: kind === 'profit' && o.ref != null ? [o.ref] : [],
+  };
 };
 
-// Retire les champs dérivés avant stockage (seulement pour un plan à journal).
+// v1 (pas de journal) → journal vide ; v2 (réserve stockée) → v3 (réserve de départ
+// + ordres ventilés). Même référence si déjà en v3.
+export const migratePlan = (plan) => {
+  if (!plan) return plan;
+  if (Array.isArray(plan.orders) && plan.reserveInit !== undefined) return plan;
+  if (!Array.isArray(plan.orders)) {
+    const { pru, soldQty, months, reserve, ...rest } = plan;
+    return { ...rest, orders: [], reserveInit: Math.max(0, num(reserve)), v1: { pru: pru ?? null, soldQty: soldQty ?? null, months: months ?? null } };
+  }
+  const { reserve, ...rest } = plan;
+  const deltas = plan.orders.reduce((s, o) => s + num(o.reserveDelta), 0);
+  return { ...rest, orders: plan.orders.map(normOrder), reserveInit: num(reserve) - deltas };
+};
+
+// Retire les champs dérivés avant stockage.
 export const bare = (p) => {
   if (!p || !Array.isArray(p.orders)) return p;
-  const { pru: _pru, soldQty: _sq, months: _m, ...rest } = p;
+  const { pru: _pru, soldQty: _sq, months: _m, reserve: _r, ...rest } = p;
   return rest;
 };
 
@@ -207,11 +216,11 @@ export const orderFee = (o) => {
   const price = num(o?.price), e = num(o?.eur), b = num(o?.btc);
   if (!(price > 0) || !(b > 0)) return null;
   const fee = o.side === 'sell' ? b * price - e : e - b * price;
-  return Math.max(0, Math.round(fee * 100) / 100);
+  return Math.max(0, round2(fee));
 };
 
 // Quantité, PRU (coût moyen pondéré ; une vente retire btc × PRU du coût), investi,
-// encaissé, plus-value réalisée, BTC vendus.
+// encaissé, plus-value réalisée, BTC vendus, plus bas solde (minQty), frais.
 export const ordersStats = (orders) => {
   let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0, fees = 0;
   for (const o of chrono(orders)) {
@@ -232,79 +241,210 @@ export const ordersStats = (orders) => {
     if (qty < minQty) minQty = qty;
   }
   if (Math.abs(qty) < EPS) qty = 0;
-  // minQty : plus bas solde au fil des dates (< 0 = une vente précède les achats).
   return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty, fees };
 };
 
-// Plan enrichi des champs dérivés (pru, soldQty, months) attendus par les règles.
+// Réserve dérivée : réserve de départ + DCA non investis (par mois validé) − renforts
+// (plafonnés à la réserve disponible) + profits encaissés.
+const reserveOf = (plan) => {
+  let r = Math.max(0, num(plan.reserveInit));
+  const orders = chrono(plan.orders);
+  const dcaByMonth = {};
+  orders.forEach(o => { if (o.month) dcaByMonth[o.month] = (dcaByMonth[o.month] || 0) + num(o.parts?.dca); });
+  const credited = new Set();
+  for (const o of orders) {
+    if (o.month && !credited.has(o.month)) {
+      credited.add(o.month);
+      r += Math.max(0, num(o.dcaBase ?? plan.dcaBase) - dcaByMonth[o.month]);
+    }
+    r -= Math.min(Math.max(0, r), num(o.parts?.renfort));
+    r += num(o.parts?.profit);
+  }
+  return Math.max(0, r);
+};
+
+// Plan enrichi des champs dérivés (pru, soldQty, months, reserve) attendus par les règles.
 export const derivePlan = (plan) => {
   if (!plan || !Array.isArray(plan.orders)) return plan;
-  const s = ordersStats(plan.orders);
+  const p = migratePlan(plan);
+  const s = ordersStats(p.orders);
   const months = {};
-  for (const o of chrono(plan.orders)) {
-    if (o.kind !== 'dca' || !o.ref) continue;
-    const m = months[o.ref] || { zone: o.zone ?? null, planned: num(o.planned), eur: 0, btc: 0 };
-    months[o.ref] = { ...m, eur: m.eur + num(o.eur), btc: m.btc + num(o.btc) };
+  for (const o of chrono(p.orders)) {
+    if (!o.month) continue;
+    const m = months[o.month] || { zone: o.zone ?? null, planned: num(o.planned), eur: 0, btc: 0 };
+    const share = num(o.eur) > 0 ? num(o.parts?.dca) / num(o.eur) : 0;
+    months[o.month] = { ...m, eur: m.eur + num(o.parts?.dca), btc: m.btc + num(o.btc) * share };
   }
-  return { ...plan, pru: s.pru, soldQty: s.soldQty, months };
+  return { ...p, pru: s.pru, soldQty: s.soldQty, months, reserve: reserveOf(p) };
 };
 
-// Effet d'un ordre sur la réserve : dca → non-investi crédité ; renfort → débit
-// plafonné à la réserve ; profit → produit crédité ; libre → rien.
-const reserveDeltaFor = (reserve, dcaBase, kind, eur) => {
-  if (kind === 'dca') return Math.max(0, num(dcaBase) - num(eur));
-  if (kind === 'renfort') return -Math.min(Math.max(0, num(reserve)), num(eur));
-  if (kind === 'profit') return num(eur);
-  return 0;
+const isCurrentMonth = (ctx, date) => !!ctx?.today && date?.slice(0, 7) === ctx.today.slice(0, 7);
+
+// Renfort conseillé (un seul chiffre) : avec réserve, la somme des paliers en attente
+// (tranches prévues de la réserve) ; réserve vide, le renfort « de ta poche » du palier
+// le plus profond atteint (pas de cumul).
+const renfortAdvice = (p, market) => {
+  const pending = buyTiers(p, market).filter(t => t.reached && !t.done);
+  if (!pending.length) return { amount: 0, fromReserve: num(p.reserve) > 0, tiers: [], pocketMonths: 0 };
+  if (num(p.reserve) > 0) {
+    return { amount: Math.min(num(p.reserve), pending.reduce((s, t) => s + t.amount, 0)), fromReserve: true, tiers: pending.map(t => t.dd), pocketMonths: 0 };
+  }
+  const deepest = pending[pending.length - 1];
+  return { amount: deepest.pocket, fromReserve: false, tiers: pending.map(t => t.dd), pocketMonths: deepest.pocketMonths };
 };
 
-// Ajoute un ordre. null si invalide (montants négatifs, vente au-delà de la quantité).
-export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre', ref = null, price = null }) => {
+// Jauge d'une date : marché actuel pour le mois en cours, sinon jauge du jour dans
+// l'historique ; inconnue → null (zone Normale par défaut, jamais celle d'aujourd'hui).
+const mayerOn = (ctx, date) => {
+  if (isCurrentMonth(ctx, date)) return ctx?.market?.mayer ?? null;
+  const h = (ctx?.history || []).find(x => x[0] === date);
+  return h && h[2] != null ? h[2] : null;
+};
+
+// DCA prévu pour le mois d'une date (zone du jour) et déjà validé ce mois-là.
+const dcaFor = (p, ctx, date, excludeId) => {
+  const zone = zoneFor(mayerOn(ctx, date));
+  const planned = Math.round(num(p.dcaBase) * (zone ? zone.mult : 1));
+  const month = date.slice(0, 7);
+  const done = (p.orders || []).filter(o => o.month === month && o.id !== excludeId);
+  const already = done.reduce((s, o) => s + num(o.parts?.dca), 0);
+  return { zone, planned, month, already, validated: done.length > 0 };
+};
+
+// LE conseil du moment : un seul chiffre d'achat (DCA restant du mois + renfort) et/ou
+// de vente (paliers de profit en attente).
+export const currentAdvice = (plan, ctx) => {
+  const p = syncCycle(derivePlan(migratePlan(plan)), ctx.market);
+  const d = dcaFor(p, ctx, ctx.today);
+  const dca = d.validated ? Math.max(0, d.planned - d.already) : d.planned;
+  const renfort = renfortAdvice(p, ctx.market);
+  const qty = ordersStats(p.orders).qty;
+  const sells = sellTiers(p, qty, ctx.market).filter(t => t.reached && !t.done);
+  const sellBtc = sells.reduce((s, t) => s + t.btc, 0);
+  return {
+    zone: d.zone, planned: d.planned, dca, dcaValidated: d.validated,
+    toReserve: Math.max(0, num(p.dcaBase) - d.planned),
+    renfort, buyTotal: dca + renfort.amount,
+    sell: { btc: Math.min(sellBtc, qty), eur: Math.round(Math.min(sellBtc, qty) * num(ctx.market?.price)), mults: sells.map(t => t.mult) },
+  };
+};
+
+// Ventilation automatique d'un montant : DCA du mois d'abord, puis renfort (mois en
+// cours seulement), le reste en libre. Vente : profit (paliers en attente) puis libre.
+export const categorize = (plan, ctx, { date, side, eur, excludeId = null }) => {
+  const p = syncCycle(derivePlan(migratePlan(plan)), ctx.market);
+  const e = Math.max(0, num(eur));
+  const parts = emptyParts();
+  let tiers = [], mults = [];
+  if (side === 'sell') {
+    if (isCurrentMonth(ctx, date)) {
+      const adv = currentAdvice(p, ctx);
+      if (adv.sell.mults.length) { parts.profit = e; mults = adv.sell.mults; }
+    }
+    if (!parts.profit) parts.libre = e;
+    return { parts, tiers, mults, month: null, planned: null, zone: null };
+  }
+  const d = dcaFor(p, ctx, date, excludeId);
+  parts.dca = Math.min(e, Math.max(0, d.planned - d.already));
+  let rest = round2(e - parts.dca);
+  if (rest > 0 && isCurrentMonth(ctx, date)) {
+    const r = renfortAdvice(p, ctx.market);
+    if (r.amount > 0) { parts.renfort = Math.min(rest, r.amount); tiers = r.tiers; rest = round2(rest - parts.renfort); }
+  }
+  parts.libre = rest;
+  const validates = parts.dca > 0 || (e === 0);
+  return { parts, tiers, mults, month: validates ? d.month : null, planned: d.planned, zone: d.zone?.id ?? null };
+};
+
+const checkParts = (side, e, parts) => {
+  const ps = { ...emptyParts(), ...(parts || {}) };
+  if (Object.values(ps).some(v => !(num(v) >= 0))) return null;
+  if (side === 'sell' ? (ps.dca || ps.renfort) : ps.profit) return null;
+  const sum = ps.dca + ps.renfort + ps.profit + ps.libre;
+  if (Math.abs(sum - e) > 0.01) return null;
+  return ps;
+};
+
+const buildOrder = (p, ctx, { id, date, side, eur, btc, price, parts }) => {
   const e = num(eur), b = num(btc);
   if (e < 0 || b < 0 || !date) return null;
-  // Achat payé sans BTC reçu, ou vente sans BTC : incohérent (gonflerait le PRU / le réalisé).
-  if (side === 'sell' ? b <= 0 : (e > 0 && b <= 0)) return null;
-  const p = syncCycle(derivePlan(migratePlan(plan)), market);
-  const stats = ordersStats(p.orders);
-  const reserve = Math.max(0, num(p.reserve));
-  const delta = reserveDeltaFor(reserve, p.dcaBase, kind, e);
-  const order = { id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b, kind, ref, reserveDelta: delta, price: num(price) > 0 ? num(price) : null };
-  if (kind === 'dca') {
-    const advice = monthAdvice(p, market);
-    order.planned = advice.amount;
-    order.zone = advice.zone?.id ?? null;
-  }
-  let cycle = p.cycle || {};
-  if (kind === 'renfort') cycle = { ...cycle, buyBase: cycle.buyBase ?? reserve, buyDone: addOnce(cycle.buyDone, ref) };
-  if (kind === 'profit') cycle = { ...cycle, sellBase: cycle.sellBase ?? pockets(stats.qty, { soldQty: stats.soldQty }).active, sellDone: addOnce(cycle.sellDone, ref) };
+  if (side === 'sell' ? b <= 0 : ((e > 0) !== (b > 0))) return null;
+  const auto = categorize(p, ctx, { date, side, eur: e, excludeId: id });
+  const ps = parts ? checkParts(side, e, parts) : auto.parts;
+  if (!ps) return null;
+  const month = side === 'sell' ? null : (ps.dca > 0 || e === 0 ? date.slice(0, 7) : null);
+  return {
+    id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b,
+    price: num(price) > 0 ? num(price) : null, parts: ps, month,
+    planned: auto.planned, zone: auto.zone, dcaBase: month ? num(p.dcaBase) : null,
+    tiers: ps.renfort > 0 ? auto.tiers : [], mults: ps.profit > 0 ? auto.mults : [],
+  };
+};
+
+// Ajoute un ordre (ventilé automatiquement si `parts` absent). null si invalide.
+export const addOrder = (plan, ctx, input) => {
+  const p = syncCycle(derivePlan(migratePlan(plan)), ctx.market);
+  const order = buildOrder(p, ctx, input);
+  if (!order) return null;
   const orders = [...p.orders, order];
+  const stats = ordersStats(p.orders);
   if (ordersStats(orders).minQty < -EPS) return null;
-  return bare({ ...p, reserve: Math.max(0, reserve + delta), orders, cycle });
+  let cycle = p.cycle || {};
+  if (order.tiers.length) {
+    cycle = { ...cycle, buyBase: cycle.buyBase ?? num(p.reserve) };
+    order.tiers.forEach(dd => { cycle = { ...cycle, buyDone: addOnce(cycle.buyDone, dd) }; });
+  }
+  if (order.mults.length) {
+    cycle = { ...cycle, sellBase: cycle.sellBase ?? pockets(stats.qty, { soldQty: stats.soldQty }).active };
+    order.mults.forEach(m => { cycle = { ...cycle, sellDone: addOnce(cycle.sellDone, m) }; });
+  }
+  return bare({ ...p, orders, cycle });
 };
 
-// Corrige date / € / BTC d'un ordre (type et contexte inchangés). null si invalide.
-export const updateOrder = (plan, id, { date, eur, btc, price }) => {
-  const p = migratePlan(plan);
-  const o = p?.orders.find(x => x.id === id);
-  const e = num(eur), b = num(btc);
-  if (!o || e < 0 || b < 0 || !date) return null;
-  if (o.side === 'sell' ? b <= 0 : (e > 0 && b <= 0)) return null;
-  const reserve0 = Math.max(0, num(p.reserve) - num(o.reserveDelta));
-  const delta = reserveDeltaFor(reserve0, p.dcaBase, o.kind, e);
-  const orders = p.orders.map(x => (x.id === id ? { ...x, date, eur: e, btc: b, reserveDelta: delta, price: num(price) > 0 ? num(price) : (x.price ?? null) } : x));
-  if (ordersStats(orders).minQty < -EPS) return null;
-  return { ...p, orders, reserve: Math.max(0, reserve0 + delta) };
-};
-
-// Supprime un ordre et annule son effet sur la réserve. null si la quantité deviendrait
-// négative à une date quelconque. Les paliers restent marqués (on les décoche dans les Réglages).
-export const removeOrder = (plan, id) => {
-  const p = migratePlan(plan);
+// Corrige un ordre (date, montants, ventilation). Sans `parts`, la ventilation d'origine
+// est gardée si le total ne change pas, sinon recalculée. null si invalide.
+export const updateOrder = (plan, ctx, id, { date, eur, btc, price, parts }) => {
+  const p = derivePlan(migratePlan(plan));
   const o = p?.orders.find(x => x.id === id);
   if (!o) return null;
+  const keep = !parts && Math.abs(num(eur) - num(o.eur)) < 0.005 ? o.parts : parts;
+  const next = buildOrder({ ...p, orders: p.orders.filter(x => x.id !== id) }, ctx, { id, date, side: o.side, eur, btc, price: num(price) > 0 ? price : o.price, parts: keep });
+  if (!next) return null;
+  const merged = { ...next, tiers: next.parts.renfort > 0 ? (next.tiers.length ? next.tiers : o.tiers) : [], mults: next.parts.profit > 0 ? (next.mults.length ? next.mults : o.mults) : [] };
+  const orders = p.orders.map(x => (x.id === id ? merged : x));
+  if (ordersStats(orders).minQty < -EPS) return null;
+  return bare({ ...p, orders });
+};
+
+// Supprime un ordre. null si la quantité deviendrait négative à une date quelconque.
+// Les paliers restent marqués (on les décoche dans les Réglages).
+export const removeOrder = (plan, id) => {
+  const p = migratePlan(plan);
+  if (!p?.orders.some(x => x.id === id)) return null;
   const orders = p.orders.filter(x => x.id !== id);
   if (ordersStats(orders).minQty < -EPS) return null;
-  return { ...p, orders, reserve: Math.max(0, num(p.reserve) - num(o.reserveDelta)) };
+  return bare({ ...p, orders });
+};
+
+// Réglages : DCA de base, réserve actuelle voulue (→ réserve de départ recalculée),
+// paliers cochés. Part du cycle synchronisé sur le marché actuel.
+export const updatePlan = (plan, { dcaBase, reserve, buyDone = [], sellDone = [] }, qty, market) => {
+  const base = syncCycle(derivePlan(migratePlan(plan)), market);
+  const target = Math.max(0, num(reserve));
+  let init = num(base.reserveInit);
+  for (let i = 0; i < 4; i++) init += target - reserveOf({ ...base, dcaBase: num(dcaBase), reserveInit: init });
+  return bare({
+    ...base,
+    dcaBase: num(dcaBase),
+    reserveInit: init,
+    cycle: {
+      ...base.cycle,
+      buyDone: [...buyDone],
+      sellDone: [...sellDone],
+      buyBase: buyDone.length ? (base.cycle?.buyBase ?? target) : null,
+      sellBase: sellDone.length ? (base.cycle?.sellBase ?? pockets(qty, base).active) : null,
+    },
+  });
 };
 
 // « Bien acheté / bien vendu » : prix moyen payé vs moyenne des clôtures entre le 1er

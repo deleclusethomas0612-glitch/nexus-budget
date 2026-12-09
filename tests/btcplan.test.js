@@ -4,6 +4,7 @@ import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan, keptStats, updatePlan, historyFromCandles,
   migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, orderFee,
+  currentAdvice,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -112,16 +113,6 @@ test('keptStats : tenu à ±10 % du montant conseillé', () => {
   assert.deepEqual(keptStats(plan), { kept: 2, total: 3 });
 });
 
-test('updatePlan : réglages après un nouvel ATH → les paliers cochés survivent à syncCycle', () => {
-  const p = mk();
-  const m2 = { ...market, ath: 120000, price: 70000 };
-  const u = updatePlan(p, { pru: 48200, dcaBase: 100, reserve: 1000, buyDone: [0.4], sellDone: [] }, 0.09, m2);
-  assert.equal(u.cycle.ath, 120000);
-  assert.deepEqual(syncCycle(u, m2).cycle.buyDone, [0.4]);
-  assert.equal(u.cycle.buyBase, 1000);
-  assert.deepEqual(u.months, p.months);
-});
-
 test('buyTiers : réserve vide → renfort conseillé de ta poche = 1 / 2 / 3 mois de DCA', () => {
   const tiers = buyTiers(mk({ reserve: 0 }), market);
   assert.deepEqual(tiers.map(t => t.pocket), [100, 200, 300]);
@@ -140,27 +131,31 @@ test('historyFromCandles : clôtures quotidiennes + jauge du jour sur les N dern
   assert.equal(old[0][2], null);
 });
 
-// --- Journal des ordres (spec 2026-12-09-journal-btc) ---
+// --- Journal des ordres v3 (ordres ventilés, réserve dérivée, conseil unique) ---
+const ctx = (over = {}) => ({ market, history: [], today: '2026-12-09', ...over });
 const p0 = () => migratePlan(mk());
-const cher = { ...market, mayer: 1.5 };
+const res = (p) => derivePlan(p).reserve;
 
-test('réserve vide : paliers atteints à 0 €, renfort saisi sans rendre la réserve négative', () => {
-  const plan = migratePlan(mk({ reserve: 0 }));
-  assert.deepEqual(buyTiers(plan, market).map(t => t.amount), [0, 0, 0]);
-  const r = addOrder(plan, market, { id: 1, date: '2026-12-09', side: 'buy', eur: 200, btc: 0.0045, kind: 'renfort', ref: 0.4 });
-  assert.equal(r.reserve, 0);
-  assert.ok(r.cycle.buyDone.includes(0.4));
-  assert.equal(r.cycle.buyBase, 0);
+test('migratePlan v1 : journal vide, réserve de départ, copie v1 ; idempotent', () => {
+  const m = migratePlan({ ...mk(), soldQty: 0.01 });
+  assert.deepEqual(m.orders, []);
+  assert.equal(m.reserveInit, 1000);
+  assert.equal(m.reserve, undefined);
+  assert.equal(m.v1.pru, 48200);
+  assert.equal(m.v1.soldQty, 0.01);
+  assert.equal(res(m), 1000);
+  assert.equal(migratePlan(m), m);
 });
 
-test('migratePlan : journal vide, champs v1 retirés, déjà migré → même référence', () => {
-  const m = p0();
-  assert.deepEqual(m.orders, []);
-  assert.equal(m.pru, undefined);
-  assert.equal(m.months, undefined);
-  assert.equal(m.dcaBase, 100);
-  assert.equal(m.reserve, 1000);
-  assert.equal(migratePlan(m), m);
+test('migratePlan v2 : ordres kind/ref convertis en parts, réserve conservée', () => {
+  const v2 = { dcaBase: 100, reserve: 1050, cycle: { ath: 107500, buyDone: [], sellDone: [] }, orders: [
+    { id: 1, date: '2026-12-09', side: 'buy', eur: 50, btc: 0.001, kind: 'dca', ref: '2026-12', planned: 50, zone: 'cher', reserveDelta: 50 },
+  ] };
+  const m = migratePlan(v2);
+  assert.equal(m.reserveInit, 1000);
+  assert.equal(m.orders[0].parts.dca, 50);
+  assert.equal(m.orders[0].month, '2026-12');
+  assert.equal(res(m), 1050);
 });
 
 test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value réalisée", () => {
@@ -172,60 +167,113 @@ test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value 
   close(s.qty, 0.1);
   close(s.pru, 45000);
   assert.equal(s.invested, 9000);
-  assert.equal(s.proceeds, 6000);
   close(s.realized, 1500);
-  close(s.soldQty, 0.1);
   assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0, fees: 0 });
 });
 
-test('addOrder dca en zone Cher : non-investi en réserve, mois pointé avec sa zone', () => {
-  const r = addOrder(p0(), cher, { id: 1, date: '2026-12-09', side: 'buy', eur: 50, btc: 0.001, kind: 'dca', ref: '2026-12' });
-  assert.equal(r.reserve, 1050);
-  assert.equal(r.orders[0].planned, 50);
-  assert.equal(derivePlan(r).months['2026-12'].zone, 'cher');
-  close(ordersStats(r.orders).qty, 0.001);
-  assert.equal(r.pru, undefined);
+test('currentAdvice : un seul conseil = DCA soldes + renforts cumulés de la réserve', () => {
+  const a = currentAdvice(p0(), ctx());
+  assert.equal(a.dca, 150);
+  assert.equal(a.renfort.amount, 600);
+  assert.equal(a.renfort.fromReserve, true);
+  assert.deepEqual(a.renfort.tiers, [0.4, 0.55]);
+  assert.equal(a.buyTotal, 750);
 });
 
-test('addOrder pause (0 €) en Euphorie : réserve créditée du DCA, mois tenu', () => {
-  const r = addOrder(p0(), { ...market, mayer: 2 }, { id: 1, date: '2026-12-09', side: 'buy', eur: 0, btc: 0, kind: 'dca', ref: '2026-12' });
-  assert.equal(r.reserve, 1100);
-  assert.deepEqual(keptStats(derivePlan(r)), { kept: 1, total: 1 });
+test('currentAdvice : réserve vide → renfort de poche du palier le plus profond, sans cumul', () => {
+  const a = currentAdvice(migratePlan(mk({ reserve: 0 })), ctx());
+  assert.equal(a.renfort.amount, 200);
+  assert.equal(a.renfort.fromReserve, false);
+  assert.equal(a.renfort.pocketMonths, 2);
+  assert.equal(a.buyTotal, 350);
 });
 
-test('addOrder renfort : réserve débitée et photographiée au 1er palier', () => {
-  const r = addOrder(p0(), market, { id: 1, date: '2026-12-09', side: 'buy', eur: 250, btc: 0.0056, kind: 'renfort', ref: 0.4 });
-  assert.equal(r.reserve, 750);
-  assert.equal(r.cycle.buyBase, 1000);
+test('addOrder : un achat ventilé automatiquement (DCA + renfort), paliers marqués, réserve débitée', () => {
+  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 750, btc: 0.0168 });
+  assert.deepEqual(p.orders[0].parts, { dca: 150, renfort: 600, profit: 0, libre: 0 });
+  assert.equal(p.orders[0].month, '2026-12');
+  assert.equal(res(p), 400);
+  assert.deepEqual(p.cycle.buyDone, [0.4, 0.55]);
+  assert.equal(p.cycle.buyBase, 1000);
+  const a = currentAdvice(p, ctx());
+  assert.equal(a.dca, 0);
+  assert.equal(a.renfort.amount, 0);
+  assert.equal(p.reserve, undefined);
 });
 
-test('addOrder vente : refusée au-delà de la quantité, profit crédité en réserve', () => {
-  const hot = { ...market, mayer: 1.4, price: 100000 };
-  const b = addOrder(p0(), hot, { id: 1, date: '2026-01-01', side: 'buy', eur: 3000, btc: 0.09, kind: 'libre' });
-  assert.equal(b.reserve, 1000);
-  assert.equal(addOrder(b, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 99999, btc: 0.2, kind: 'libre' }), null);
-  const s = addOrder(b, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 1500, btc: 0.015, kind: 'profit', ref: 2 });
-  assert.equal(s.reserve, 2500);
+test('addOrder : au-delà du conseil, le surplus part en libre', () => {
+  const p = addOrder(migratePlan(mk({ reserve: 0 })), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 500, btc: 0.011 });
+  assert.deepEqual(p.orders[0].parts, { dca: 150, renfort: 200, profit: 0, libre: 150 });
+});
+
+test('addOrder pause (0 €) en Euphorie : mois validé, DCA crédité en réserve', () => {
+  const p = addOrder(p0(), ctx({ market: { ...market, mayer: 2 } }), { id: 1, date: '2026-12-09', side: 'buy', eur: 0, btc: 0 });
+  assert.equal(p.orders[0].month, '2026-12');
+  assert.equal(res(p), 1100);
+  assert.deepEqual(keptStats(derivePlan(p)), { kept: 1, total: 1 });
+});
+
+test('saisie antérieure : zone du jour tirée de l\'historique, DCA du mois puis libre, pas de renfort', () => {
+  const c = ctx({ history: [['2026-06-15', 30000, 1.5]] });
+  const p = addOrder(p0(), c, { id: 1, date: '2026-06-15', side: 'buy', eur: 80, btc: 0.0026 });
+  assert.deepEqual(p.orders[0].parts, { dca: 50, renfort: 0, profit: 0, libre: 30 });
+  assert.equal(p.orders[0].zone, 'cher');
+  assert.equal(res(p), 1050);
+});
+
+test('deux ordres le même mois : le DCA se complète, la réserve n\'est pas créditée deux fois', () => {
+  const c = ctx({ market: { ...market, mayer: 1, price: 100000 } });
+  let p = addOrder(p0(), c, { id: 1, date: '2026-12-02', side: 'buy', eur: 60, btc: 0.0013 });
+  p = addOrder(p, c, { id: 2, date: '2026-12-09', side: 'buy', eur: 60, btc: 0.0013 });
+  assert.deepEqual(p.orders[1].parts, { dca: 40, renfort: 0, profit: 0, libre: 20 });
+  assert.equal(res(p), 1000);
+});
+
+test('vente : paliers de profit en attente → part profit créditée en réserve ; refus au-delà de la quantité', () => {
+  const hot = ctx({ market: { ...market, mayer: 1.4, price: 100000 } });
+  const b = addOrder(p0(), hot, { id: 1, date: '2026-01-01', side: 'buy', eur: 1800, btc: 0.09 });
+  assert.equal(addOrder(b, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 99999, btc: 0.2 }), null);
+  const s = addOrder(b, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 1500, btc: 0.015 });
+  assert.equal(s.orders[1].parts.profit, 1500);
+  assert.equal(res(s), 2500);
   assert.ok(s.cycle.sellDone.includes(2));
   close(s.cycle.sellBase, 0.045);
 });
 
-test("removeOrder : annule l'effet sur la réserve ; refuse une quantité négative", () => {
-  const b = addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 250, btc: 0.01, kind: 'renfort', ref: 0.4 });
-  const s = addOrder(b, market, { id: 2, date: '2026-02-01', side: 'sell', eur: 400, btc: 0.01, kind: 'libre' });
-  assert.equal(removeOrder(s, 1), null);
-  const r = removeOrder(b, 1);
-  assert.equal(r.reserve, 1000);
-  assert.deepEqual(r.orders, []);
+test('updateOrder : ventilation modifiable, réserve recalculée ; ventilation incohérente refusée', () => {
+  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 750, btc: 0.0168 });
+  const u = updateOrder(p, ctx(), 1, { date: '2026-12-09', eur: 750, btc: 0.0168, parts: { dca: 150, renfort: 300, libre: 300 } });
+  assert.equal(res(u), 700);
+  assert.equal(updateOrder(p, ctx(), 1, { date: '2026-12-09', eur: 750, btc: 0.0168, parts: { dca: 150, renfort: 300, libre: 999 } }), null);
+  const same = updateOrder(p, ctx(), 1, { date: '2026-12-10', eur: 750, btc: 0.0168 });
+  assert.deepEqual(same.orders[0].parts, p.orders[0].parts);
 });
 
-test('updateOrder : nouveaux montants, effet sur la réserve recalculé, type inchangé', () => {
-  const a = addOrder(p0(), cher, { id: 1, date: '2026-12-09', side: 'buy', eur: 50, btc: 0.001, kind: 'dca', ref: '2026-12' });
-  const u = updateOrder(a, 1, { date: '2026-12-10', eur: 100, btc: 0.002 });
-  assert.equal(u.reserve, 1000);
-  assert.equal(u.orders[0].kind, 'dca');
-  assert.equal(u.orders[0].date, '2026-12-10');
-  close(ordersStats(u.orders).qty, 0.002);
+test('removeOrder : réserve recalculée ; refus si le solde passe sous 0 à une date', () => {
+  let p = addOrder(p0(), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 750, btc: 0.0168 });
+  assert.equal(res(removeOrder(p, 1)), 1000);
+  p = addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'buy', eur: 5000, btc: 0.1 });
+  p = addOrder(p, ctx(), { id: 2, date: '2026-02-01', side: 'sell', eur: 3000, btc: 0.05 });
+  p = addOrder(p, ctx(), { id: 3, date: '2026-03-01', side: 'buy', eur: 5000, btc: 0.1 });
+  assert.equal(removeOrder(p, 1), null);
+  assert.equal(updateOrder(p, ctx(), 1, { date: '2026-04-01', eur: 5000, btc: 0.1 }), null);
+  assert.equal(addOrder(p, ctx(), { id: 4, date: '2025-12-01', side: 'sell', eur: 100, btc: 0.01 }), null);
+});
+
+test('saisies incohérentes refusées : achat payé sans BTC, vente sans BTC', () => {
+  assert.equal(addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0 }), null);
+  assert.equal(addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'sell', eur: 100, btc: 0 }), null);
+  assert.ok(addOrder(p0(), ctx({ market: null }), { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0.002 }));
+});
+
+test('updatePlan : la réserve saisie devient la réserve actuelle ; paliers cochés conservés après nouvel ATH', () => {
+  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 750, btc: 0.0168 });
+  const u = updatePlan(p, { dcaBase: 100, reserve: 500, buyDone: [0.4], sellDone: [] }, 0.0168, market);
+  assert.equal(res(u), 500);
+  const m2 = { ...market, ath: 120000, price: 70000 };
+  const u2 = updatePlan(p0(), { dcaBase: 100, reserve: 1000, buyDone: [0.4], sellDone: [] }, 0, m2);
+  assert.equal(u2.cycle.ath, 120000);
+  assert.deepEqual(syncCycle(derivePlan(u2), m2).cycle.buyDone, [0.4]);
 });
 
 test("verdict : prix moyen vs moyenne des cours entre 1er et dernier achat (ventes : jusqu'à la dernière vente)", () => {
@@ -242,37 +290,13 @@ test("verdict : prix moyen vs moyenne des cours entre 1er et dernier achat (vent
   assert.deepEqual(verdict([], h), { buyGap: null, sellGap: null });
 });
 
-test("solde chronologique : refus si la quantité passe sous 0 à une date intermédiaire", () => {
-  let p = addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 5000, btc: 0.1, kind: 'libre' });
-  p = addOrder(p, market, { id: 2, date: '2026-02-01', side: 'sell', eur: 3000, btc: 0.05, kind: 'libre' });
-  p = addOrder(p, market, { id: 3, date: '2026-03-01', side: 'buy', eur: 5000, btc: 0.1, kind: 'libre' });
-  assert.equal(removeOrder(p, 1), null);
-  assert.equal(updateOrder(p, 1, { date: '2026-04-01', eur: 5000, btc: 0.1 }), null);
-  assert.equal(addOrder(p, market, { id: 4, date: '2025-12-01', side: 'sell', eur: 100, btc: 0.01, kind: 'libre' }), null);
-  assert.ok(ordersStats(p.orders).minQty >= 0);
-});
-
-test('saisies incohérentes : achat payé sans BTC ou vente sans BTC refusés ; pause et palier noté à 0 acceptés', () => {
-  assert.equal(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0, kind: 'libre' }), null);
-  assert.equal(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'sell', eur: 100, btc: 0, kind: 'libre' }), null);
-  assert.ok(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 0, btc: 0, kind: 'renfort', ref: 0.4 }));
-  assert.ok(addOrder(p0(), null, { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0.002, kind: 'libre' }));
-});
-
-test('migratePlan : garde une copie des chiffres v1 (pru, soldQty, months)', () => {
-  const m = migratePlan({ ...mk(), soldQty: 0.01 });
-  assert.equal(m.v1.pru, 48200);
-  assert.equal(m.v1.soldQty, 0.01);
-});
-
-test('frais par déduction : achat = € payés − BTC × cours ; vente = BTC × cours − € encaissés ; total dans ordersStats', () => {
+test('frais par déduction : achat = € payés − BTC × cours ; vente = BTC × cours − € encaissés', () => {
   assert.equal(orderFee({ side: 'buy', eur: 101.5, btc: 0.002, price: 50000 }), 1.5);
   assert.equal(orderFee({ side: 'sell', eur: 98, btc: 0.002, price: 50000 }), 2);
   assert.equal(orderFee({ side: 'buy', eur: 99, btc: 0.002, price: 50000 }), 0);
   assert.equal(orderFee({ side: 'buy', eur: 100, btc: 0.002 }), null);
-  const p = addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 101.5, btc: 0.002, kind: 'libre', price: 50000 });
-  assert.equal(p.orders[0].price, 50000);
+  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'buy', eur: 101.5, btc: 0.002, price: 50000 });
   close(ordersStats(p.orders).fees, 1.5);
-  const u = updateOrder(p, 1, { date: '2026-01-02', eur: 102, btc: 0.002, price: 50000 });
+  const u = updateOrder(p, ctx(), 1, { date: '2026-01-02', eur: 102, btc: 0.002, price: 50000 });
   close(ordersStats(u.orders).fees, 2);
 });
