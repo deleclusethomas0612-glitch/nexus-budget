@@ -2258,7 +2258,7 @@ export default function NexusUltimateCloud() {
                     {(overPaid || snowball || marks.length > 0) && (
                       <div className="space-y-1.5">
                         <p className="text-[11px] font-semibold uppercase text-zinc-500">Les étapes</p>
-                        {marks.map(({ t, r }) => <p key={t} className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + r.year}</span> · ton DCA passe {eurFmt(t)}</p>)}
+                        {marks.map(({ t, r }) => <p key={t} className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + r.year}</span> · ton portefeuille dépasse {eurFmt(t)}</p>)}
                         {snowball && <p className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + snowball.year}</span> · boule de neige : le marché t'apporte plus en un an ({eurFmt(snowball.yearGain)}) que tu n'y verses ({eurFmt(snowball.yearPaid)})</p>}
                         {overPaid && <p className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + overPaid.year}</span> · tes gains dépassent tout ce que tu as versé</p>}
                       </div>
