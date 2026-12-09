@@ -1430,7 +1430,7 @@ export default function NexusUltimateCloud() {
   // --- DCA BOURSE (spec 2026-12-09-dca-bourse) : règles dans src/dcaplan.js, état dans la ligne PEA (dcaPlan) ---
   // Le journal fait foi pour les parts du fonds Bourso Monde du PEA (DP.withHolding).
   // Simulateur de projection de l'onglet Bourse : jamais enregistré.
-  const [projRate, setProjRate] = useState(7);        // rendement annuel simulé (%)
+  const [projRate, setProjRate] = useState(8);        // rendement annuel simulé (%)
   const [projYears, setProjYears] = useState(25);     // durée (ans)
   const [projStep, setProjStep] = useState(0);        // hausse annuelle du versement (%)
   const [projMonthly, setProjMonthly] = useState(''); // versement simulé ('' = DCA actuel)
@@ -2203,7 +2203,7 @@ export default function NexusUltimateCloud() {
                 const snowball = rows.find(r => r.yearGain > r.yearPaid);
                 const marks = [10000, 50000, 100000, 250000, 500000, 1000000]
                   .map(t => ({ t, r: rows.find(r => r.value >= t) })).filter(x => x.r && x.t > (value || 0)).slice(0, 3);
-                const presets = [[4, 'Prudent'], [7, 'Long terme'], ...(histRate ? [[Math.round(histRate * 1000) / 10, 'Depuis 2009']] : [])];
+                const presets = [[4, 'Prudent'], [8, 'Long terme'], ...(histRate ? [[Math.round(histRate * 1000) / 10, 'Depuis 2009']] : [])];
                 const pctFmt = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
                 const slider = (label, val, out, min, max, step, set) => (
                   <div className="space-y-1">
