@@ -110,6 +110,16 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 - Stockées dans `savings_accounts` avec `kind:'crypto'` → filtrées hors Épargne (`savingsView` / `cryptoAssets`). Registre `CRYPTOS` (portée module) : nom → ticker Coinbase. **ASI = ticker `FET`** sur Coinbase (`ASI-EUR` n'existe pas). 11 cryptos suivies (BTC, ADA, FET, ONDO, DOT, ICP, JASMY, ENJ, ATOM, IMX, GRT).
 - [`api/crypto.js`](api/crypto.js) : `?symbols=BTC,ADA,…` → interroge `api.coinbase.com/v2/prices/<SYM>-EUR/spot` côté serveur (un seul appel groupé). Liste blanche `ALLOWED` = les 11 tickers. Client : `fetchCryptoPrices` remplit `cryptoPrices`, cache `lastPrice` dans chaque ligne. Rafraîchi au chargement + bouton MAJ.
 
+### Plan Bitcoin (page Crypto)
+
+- Stratégie DCA long terme de Thomas, **règles figées** dans [`src/btcplan.js`](src/btcplan.js) (constantes en tête, fonctions pures testées par `npm test`). **Jamais de seuil éditable dans l'UI** : c'est voulu (tenir le plan écrit à froid). Spec : `docs/superpowers/specs/2026-12-09-plan-bitcoin-design.md`.
+- Jauge = Mayer Multiple (cours ÷ MM200 jours) → zones Soldes < 0,8 (DCA ×1,5) · Normal < 1,3 · Cher < 1,8 (×0,5) · Euphorie (pause). Le non-investi (`dcaBase − €`) part en réserve au pointage.
+- Renforts à −40 / −55 / −70 % de l'ATH du cycle (25 % / 35 % de la réserve photographiée au 1er renfort, puis le reste). Profits à ×2 / ×3 / ×5 le PRU **et** jauge ≥ 1,3 : 1/3 de la part active photographiée. Coffre = 50 % de `qty + soldQty`, jamais vendu. PRU pondéré à l'achat, inchangé à la vente. Nouvel ATH → renforts réarmés ; cours < 1,5 × PRU → profits réarmés (`syncCycle`).
+- État dans la ligne BTC de `savings_accounts`, clé `plan` : `{ pru, dcaBase, reserve, soldQty, market, months: { 'YYYY-MM': { zone, planned, eur, btc } }, cycle: { ath, buyDone, buyBase, sellDone, sellBase } }`. Aucune colonne.
+- [`api/btc.js`](api/btc.js) : bougies quotidiennes Coinbase Exchange BTC-EUR (toute l'histoire, lots de 4 fenêtres de 300 j) → `{ price, ma200, mayer, ath, athAt }`, cache 6 h. `plan.market` garde le dernier marché (repli si l'API échoue, mention « Données du »).
+- Tiroirs : `btc_plan` (PRU, DCA de base, réserve + cases des paliers déjà franchis, fait ou sauté) et `btc_done` (pointage « Fait » d'un mois, d'un renfort ou d'un profit : met à jour `qty`, PRU, réserve). Un mois pointé ne se repointe pas.
+- N'entre dans aucun autre calcul (Cash Dispo, Épargne, Patrimoine).
+
 ### Immobilier (page dédiée)
 
 - **Actif net** = `value − CRD − IRA − releaseFees` (« net vendeur » : ce qui reste en poche si on vendait aujourd'hui), où le capital restant dû (CRD) vient d'un **tableau d'amortissement régénéré** par `buildSchedule(loan)` ([`src/realestate.js`](src/realestate.js)) : intérêts `round2(crd × taux/12)`, différé = intérêts seuls, dernière ligne solde exactement. Vérifié **au centime** contre le tableau prévisionnel BNP (offre du 31/12/2021 : 301 500 € à 1,20 % sur 300 mois, 2 mois de différé, 1 170,47 €/mois + 77,38 € d'assurance). Les 300 lignes ne sont donc pas embarquées.
@@ -133,6 +143,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 npm run dev      # dev local (Vite). NB: /api/vl n'existe QUE sur Vercel, pas en local.
 npm run build    # build prod (vite build)
 npm run lint     # eslint . (le dossier api/ est ignoré)
+npm test         # node --test tests/*.test.js (logique pure : btcplan)
 ```
 
 ## Déploiement & sécurité
