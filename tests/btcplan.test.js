@@ -430,3 +430,28 @@ test('updatePlan : réserve calée à la main (€ et EURC) à une date, les ord
   const same = updatePlan(p, { dcaBase: 100, reserveEur: 350, reserveEurc: 650, today: '2026-12-09' }, 0, market);
   assert.equal(same.reserveSets.length, 1);
 });
+
+test('updateOrder : un DCA corrigé en DCA + renfort marque les paliers atteints (bug du 9/12/2026)', () => {
+  // Réserve vide, cours à −56 % de l'ATH : paliers −40 / −55 atteints, renfort « de ta poche ».
+  const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
+  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, c.market));
+  p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 45, btc: 0.001 });
+  assert.deepEqual(p.cycle.buyDone, []);
+  assert.equal(currentAdvice(p, c).renfort.amount, 60);
+  const id = p.orders[0].id;
+  p = updateOrder(p, c, id, { date: '2026-12-07', eur: 100, btc: 0.0023, parts: { dca: 45, renfort: 55, libre: 0 } });
+  assert.deepEqual(p.orders[0].tiers, [0.4, 0.55]);
+  assert.deepEqual([...p.cycle.buyDone].sort(), [0.4, 0.55]);
+  assert.equal(currentAdvice(p, c).renfort.amount, 0);
+});
+
+test('updateOrder : réenregistrer un ordre renfort dont les paliers ne sont pas marqués les marque (réparation)', () => {
+  const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
+  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, c.market));
+  p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 100, btc: 0.0023, parts: { dca: 45, renfort: 55, libre: 0 } });
+  const broken = { ...p, cycle: { ...p.cycle, buyDone: [] } }; // état laissé par l'ancien bug
+  assert.equal(currentAdvice(broken, c).renfort.amount, 60);
+  const fixed = updateOrder(broken, c, p.orders[0].id, { date: '2026-12-07', eur: 100, btc: 0.0023 });
+  assert.deepEqual([...fixed.cycle.buyDone].sort(), [0.4, 0.55]);
+  assert.equal(currentAdvice(fixed, c).renfort.amount, 0);
+});

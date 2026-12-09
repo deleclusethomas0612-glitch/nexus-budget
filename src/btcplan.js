@@ -422,18 +422,23 @@ export const addOrder = (plan, ctx, input) => {
   const order = buildOrder(p, ctx, input);
   if (!order) return null;
   const orders = [...p.orders, order];
-  const stats = ordersStats(p.orders);
   if (ordersStats(orders).minQty < -EPS) return null;
-  let cycle = p.cycle || {};
+  return bare({ ...p, orders, cycle: markOrder(p.cycle, order, num(p.reserve), ordersStats(p.orders)) });
+};
+
+// Paliers de renfort / de profit portés par un ordre → faits dans le cycle (photo de la
+// base au 1er palier). Appelé à l'ajout ET à la correction d'un ordre.
+const markOrder = (c, order, reserve, stats) => {
+  let cycle = c || {};
   if (order.tiers.length) {
-    cycle = { ...cycle, buyBase: cycle.buyBase ?? num(p.reserve) };
+    cycle = { ...cycle, buyBase: cycle.buyBase ?? reserve };
     order.tiers.forEach(dd => { cycle = { ...cycle, buyDone: addOnce(cycle.buyDone, dd) }; });
   }
   if (order.mults.length) {
     cycle = { ...cycle, sellBase: cycle.sellBase ?? pockets(stats.qty, { soldQty: stats.soldQty }).active };
     order.mults.forEach(m => { cycle = { ...cycle, sellDone: addOnce(cycle.sellDone, m) }; });
   }
-  return bare({ ...p, orders, cycle });
+  return cycle;
 };
 
 // Corrige un ordre (date, montants, ventilation). Sans `parts`, la ventilation d'origine
@@ -448,7 +453,10 @@ export const updateOrder = (plan, ctx, id, { date, eur, btc, price, fee, parts, 
   const merged = { ...next, tiers: next.parts.renfort > 0 ? (next.tiers.length ? next.tiers : o.tiers) : [], mults: next.parts.profit > 0 ? (next.mults.length ? next.mults : o.mults) : [] };
   const orders = p.orders.map(x => (x.id === id ? merged : x));
   if (ordersStats(orders).minQty < -EPS) return null;
-  return bare({ ...p, orders });
+  // Un DCA corrigé en DCA + renfort marque ses paliers, comme à l'ajout (sinon l'alerte
+  // de renfort restait affichée après coup, bug du 9/12/2026).
+  const others = p.orders.filter(x => x.id !== id);
+  return bare({ ...p, orders, cycle: markOrder(p.cycle, merged, num(derivePlan({ ...p, orders: others }).reserve), ordersStats(others)) });
 };
 
 // Supprime un ordre. null si la quantité deviendrait négative à une date quelconque.
