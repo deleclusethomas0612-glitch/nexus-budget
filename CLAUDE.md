@@ -105,7 +105,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 
 ### PEA / valorisation live (VL)
 
-- **Seuls le PEA et un compte-titres peuvent détenir des parts** (`canHoldTitles` : `isPortfolio` déjà actif ou nom contenant « pea »/« titre », insensible à la casse). Les autres comptes épargne sont **monétaires** (argent qui dort, saisi ~1×/an) : leur crayon ouvre un modal **Renommer** (`rename_savings`, change uniquement l'intitulé), jamais le portefeuille. L'assurance-vie est gérée à part, sans détail.
+- **Seuls le PEA et un compte-titres peuvent détenir des parts** (`canHoldTitles` : `isPortfolio` déjà actif ou nom contenant « pea »/« titre », insensible à la casse). Les autres comptes épargne sont **monétaires** (argent qui dort, saisi ~1×/an) : leur crayon ouvre un modal **Renommer** (`rename_savings`, change uniquement l'intitulé), jamais le portefeuille. L'assurance-vie a sa propre sous-page (cf. « Assurance vie » ci-dessous).
 - Supports détenables, table `BOURSO_FUNDS` (portée module) :
   - Bourso Monde — code Boursorama `0P0001US9F`, ISIN `FR001400RWK6` (fonds).
   - Bourso US — code `0P0001US9I`, ISIN `FR001400RWL4` (fonds).
@@ -148,6 +148,13 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 - **Simulateur de projection** (« Ta projection », rien d'enregistré : states `projRate` défaut 8 %, `projYears` 25, `projStep`, `projMonthly`, `projReal`) : `DP.projectDca` part de la valeur et du versé actuels, versements en fin de mois, intérêts composés mensuels, hausse annuelle du versement, option euros d'aujourd'hui (inflation 2 %). Préréglages 4 % / 8 % (long terme, choix de Thomas) / rendement de l'indice depuis 2009 (`DP.cagr`). Graphe versé vs gains, capital / gains / part des gains / multiplicateur, étapes (paliers de valeur, « boule de neige », gains > versé), tableau tous les 5 ans.
 - Page : bilan (néon lime), « Ce mois-ci » (DCA du 11 enregistré / à venir / en attente, renfort conseillé en krach), marché (baisse, règle des paliers, graphe de la baisse depuis 2009), achats sur la VL, historique par année, journal par mois (fermé). Accès aussi depuis la ligne PEA d'Épargne (`goTab('bourse')`). Tiroirs `dca_plan` / `dca_order`. Frais saisis (facultatif), jamais déduits.
 
+### Assurance vie (sous-page d'Épargne, déc. 2026)
+
+- Contrat BoursoBank Vie suivi **au journal**, « très simple » : logique pure dans [`src/assurancevie.js`](src/assurancevie.js) (tests `tests/assurancevie.test.js`). Rangé dans la ligne « Assurance vie » de `savings_accounts`, clé `av: { openedOn, ops: [{ id, date, type, amount, support?, from?, to?, year?, rate?, note? }] }`. Aucune colonne.
+- Types : **versement** (défaut sur `EURO_FUND` = « Fonds euros exclusif »), **interets** (rendement **net** crédité en janvier, saisi à la main ; `year` = année rémunérée, défaut = année précédente ; `rate` % facultatif, affiché seulement), **arbitrage** (`from` → `to`, total inchangé ; un nouveau support = nom libre, suivi au montant arbitré, pas de cours), **rachat**. Refus (null) si un support passe sous zéro à une date (`balances` chronologique), y compris en corrigeant ou supprimant une opération.
+- **Le journal fait foi** : dès la 1re opération, `withAv` recopie le total dans `balance` (la ligne Épargne et le total Épargne suivent). Journal vide → solde saisi inchangé (choix de Thomas, prévenu dans le tiroir). Le sélecteur *Compte Cible* (Mouvement / avance épargne) exclut un contrat tenu au journal.
+- Page (state `savingsView` 'list' | 'av', non persisté ; bouton « Mon assurance vie » / « Configurer mon assurance vie » sur la ligne) : héro cyan (total, versé net, intérêts, gain %), engrenage → tiroir `av_setup` (date d'ouverture + versement à l'ouverture), 4 boutons → tiroir `av_op`, rappel de janvier à mars si le rendement de l'année passée manque, antériorité fiscale (8 ans, abattement 4 600 / 9 200 €), supports, rendements par année, journal par année (suppression annulable via `restore`).
+
 ### Immobilier (page dédiée)
 
 - **Actif net** = `value − CRD − IRA − releaseFees` (« net vendeur » : ce qui reste en poche si on vendait aujourd'hui), où le capital restant dû (CRD) vient d'un **tableau d'amortissement régénéré** par `buildSchedule(loan)` ([`src/realestate.js`](src/realestate.js)) : intérêts `round2(crd × taux/12)`, différé = intérêts seuls, dernière ligne solde exactement. Vérifié **au centime** contre le tableau prévisionnel BNP (offre du 31/12/2021 : 301 500 € à 1,20 % sur 300 mois, 2 mois de différé, 1 170,47 €/mois + 77,38 € d'assurance). Les 300 lignes ne sont donc pas embarquées.
@@ -171,7 +178,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 npm run dev      # dev local (Vite). NB: /api/vl n'existe QUE sur Vercel, pas en local.
 npm run build    # build prod (vite build)
 npm run lint     # eslint . (le dossier api/ est ignoré)
-npm test         # node --test tests/*.test.js (logique pure : btcplan, dcaplan, bankbalance, lecture VL)
+npm test         # node --test tests/*.test.js (logique pure : btcplan, dcaplan, bankbalance, assurancevie, lecture VL)
 ```
 
 ## Déploiement & sécurité

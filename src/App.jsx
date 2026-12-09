@@ -4,9 +4,10 @@ import {
   TrendingUp, Users, Wallet, Plus, Check, X, Trash2, Pencil,
   History as HistoryIcon, Zap, HeartPulse,
   Receipt, ArrowDownLeft, ArrowUpRight, Home, Calendar, Coins, LogOut, Flame,
-  PiggyBank, CheckSquare, MessageSquare, Archive, GripVertical, LineChart, RefreshCw, Bitcoin, CalendarClock, Building2, Settings, UserRound, ArrowLeft, ChevronRight, ChevronDown, Eye, EyeOff, KeyRound, Mail
+  PiggyBank, CheckSquare, MessageSquare, Archive, GripVertical, LineChart, RefreshCw, Bitcoin, CalendarClock, Building2, Settings, UserRound, ArrowLeft, ChevronRight, ChevronDown, Eye, EyeOff, KeyRound, Mail, ShieldCheck
 } from 'lucide-react';
 import { supabase } from './supabase';
+import * as AV from './assurancevie';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
   zoneFor, marketOrCache, syncCycle, pockets, buyTiers, sellTiers, nextThresholds,
@@ -158,6 +159,7 @@ const MODAL_TITLES = {
   repay_partial: 'Remboursement', repay_savings_advance: 'Remboursement épargne',
   expense: 'Charge commune', edit_history: "Modifier l'écriture", profile: 'Mon profil',
   btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin', dca_plan: 'DCA Bourse', dca_order: 'Ordre Bourse', bank: 'Compte joint',
+  av_setup: 'Assurance vie', av_op: 'Assurance vie',
 };
 // Pastille de zone du Plan Bitcoin.
 const BTC_ZONE_LABEL = { fond: 'Fond', profondes: 'Soldes profondes', soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
@@ -1598,6 +1600,66 @@ export default function NexusUltimateCloud() {
   const handleSkipTier = () => { if (dcaPlan && dcaView?.index) savePea(DP.skipTier(dcaPlan, dcaView.index)); };
   const handleUnskip = (m) => { if (dcaPlan) savePea(DP.unskipMonth(dcaPlan, m)); };
 
+  // --- ASSURANCE VIE : sous-page d'Épargne. Règles dans src/assurancevie.js, journal rangé
+  // dans la ligne « Assurance vie » (clé `av`) ; dès la 1re opération, son solde = le journal.
+  const [savingsView, setSavingsView] = useState('list'); // 'list' | 'av', non persisté
+  const avAccount = savingsAccounts.find(a => a.av) || savingsAccounts.find(a => isMoneyAccount(a) && !a.isPortfolio && /assurance.?vie/i.test(a.name || '')) || null;
+  const avView = useMemo(() => (avAccount?.av ? { av: avAccount.av, stats: AV.avStats(avAccount.av, btcToday) } : null), [avAccount, btcToday]);
+  const avSupports = [...new Set([AV.EURO_FUND, ...Object.keys(avView?.stats.bySupport || {})])];
+  const saveAv = (av) => {
+    if (avAccount) setSavingsAccounts(prev => prev.map(a => (a.id === avAccount.id ? AV.withAv(a, av) : a)));
+    else setSavingsAccounts(prev => [...prev, AV.withAv({ id: Date.now(), name: 'Assurance vie', balance: 0 }, av)]);
+  };
+  const openAvSetup = () => {
+    setForm({ openedOn: avAccount?.av?.openedOn || '', firstAmount: '', err: '' });
+    setModal({ open: true, type: 'av_setup', data: null });
+  };
+  const handleAvSetup = () => {
+    const { openedOn } = form;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(openedOn || '')) { setForm({ ...form, err: "Indique la date d'ouverture du contrat." }); return; }
+    let av = { ...(avAccount?.av || AV.newAv({ openedOn })), openedOn };
+    const first = toNum(form.firstAmount);
+    if (!(av.ops || []).length && first > 0) av = AV.addOp(av, { type: 'versement', date: openedOn, amount: first, note: "Versement à l'ouverture" });
+    if (!av) { setForm({ ...form, err: 'Vérifie le montant du premier versement.' }); return; }
+    saveAv(av);
+    setSavingsView('av');
+    setModal({ open: false, type: '', data: null });
+  };
+  const openAvOp = (type, op = null) => {
+    setForm(op
+      ? { avType: op.type, date: op.date, amount: String(op.amount), support: op.support || AV.EURO_FUND, from: op.from || '', to: op.to || '', year: String(op.year || ''), rate: op.rate != null ? String(op.rate) : '', note: op.note || '', err: '' }
+      : { avType: type, date: btcToday, amount: '', support: AV.EURO_FUND, from: AV.EURO_FUND, to: '', year: String(Number(btcToday.slice(0, 4)) - 1), rate: '', note: '', err: '' });
+    setModal({ open: true, type: 'av_op', data: op ? { editId: op.id } : null });
+  };
+  const handleAvOp = () => {
+    const av = avAccount?.av;
+    if (!av) return;
+    const input = {
+      type: form.avType, date: form.date, amount: toNum(form.amount), support: form.support, from: form.from, to: form.to,
+      year: toNum(form.year), rate: String(form.rate ?? '').trim() === '' ? null : toNum(form.rate), note: form.note,
+    };
+    const editId = modal.data?.editId;
+    const next = editId ? AV.updateOp(av, editId, input) : AV.addOp(av, input);
+    if (!next) {
+      setForm({ ...form, err: form.avType === 'arbitrage' ? 'Vérifie : deux supports différents, et pas plus que ce que contient le support de départ à cette date.'
+        : form.avType === 'rachat' ? 'Vérifie la date et le montant : pas plus que ce que contient le support à cette date.'
+          : 'Vérifie la date et le montant (supérieur à 0). Une correction ne doit pas rendre un support négatif.' });
+      return;
+    }
+    saveAv(next);
+    setModal({ open: false, type: '', data: null });
+  };
+  // Suppression annulable : l'annulation remet la ligne entière (journal et solde).
+  const deleteAvOp = (op) => {
+    const before = avAccount;
+    const next = before?.av ? AV.removeOp(before.av, op.id) : null;
+    if (!next) return;
+    setSavingsAccounts(prev => prev.map(a => (a.id === before.id ? AV.withAv(a, next) : a)));
+    clearTimeout(undoTimer.current);
+    setUndo({ label: 'Opération supprimée', changes: [{ restore: () => setSavingsAccounts(cur => cur.map(a => (a.id === before.id ? before : a))) }], at: Date.now() });
+    undoTimer.current = setTimeout(() => setUndo(null), 5000);
+  };
+
   const handleArchiveHistory = (item) => {
     setHistory(history.map(h => h.id === item.id ? { ...h, isArchived: !h.isArchived } : h));
   };
@@ -1613,6 +1675,8 @@ export default function NexusUltimateCloud() {
     if (modal.type === 'btc_order') { handleBtcOrderSave(); return; }
     if (modal.type === 'dca_plan') { handleDcaPlanSave(); return; }
     if (modal.type === 'dca_order') { handleDcaOrderSave(); return; }
+    if (modal.type === 'av_setup') { handleAvSetup(); return; }
+    if (modal.type === 'av_op') { handleAvOp(); return; }
     if (modal.type === 'due_date') { handleDueSave(); return; }
     // Dépense du dashboard avec des échéances saisies → dépense PROGRAMMÉE : rien ne
     // sort avant le jour J, donc pas de montant global à valider ici.
@@ -1995,7 +2059,148 @@ export default function NexusUltimateCloud() {
         )}
 
         {/* --- PAGE EPARGNE (MODIFIÉE CYAN + CORRECTIONS TEXTE) --- */}
-        {activeTab === 'savings' && (
+        {/* ASSURANCE VIE : sous-page d'Épargne (journal du contrat, spec : src/assurancevie.js) */}
+        {activeTab === 'savings' && savingsView === 'av' && avView && (() => {
+          const { av, stats: s } = avView;
+          const fmtD = (d) => (d ? d.split('-').reverse().join('/') : '—');
+          const eur2 = (n) => `${(Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+          const year = Number(btcToday.slice(0, 4));
+          const lastYear = year - 1;
+          const askYield = !!av.openedOn && av.openedOn.slice(0, 4) <= String(lastYear) && btcToday.slice(5, 7) <= '03' && !s.years.some(r => r.year === lastYear);
+          const t0 = av.openedOn ? Date.parse(av.openedOn) : null, t8 = s.eightYears ? Date.parse(s.eightYears) : null;
+          const pct8 = t0 && t8 ? Math.min(100, Math.max(0, ((Date.parse(btcToday) - t0) / (t8 - t0)) * 100)) : 0;
+          const gainPct = s.invested > 0 ? (s.gain / s.invested) * 100 : 0;
+          const OP = {
+            versement: ['Versement', 'text-emerald-400', '+'],
+            interets: ['Rendement', 'text-cyan-300', '+'],
+            arbitrage: ['Arbitrage', 'text-zinc-300', ''],
+            rachat: ['Rachat', 'text-red-400', '−'],
+          };
+          const sorted = [...(av.ops || [])].sort((a, b) => (a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1));
+          const byYear = [];
+          sorted.forEach(o => {
+            const y = o.date.slice(0, 4);
+            const g = byYear[byYear.length - 1];
+            if (g && g.year === y) g.ops.push(o); else byYear.push({ year: y, ops: [o] });
+          });
+          const supports = Object.entries(s.bySupport).sort((a, b) => b[1] - a[1]);
+          return (
+            <div className="space-y-8 page-transition" style={pageStyle}>
+              <button onClick={() => setSavingsView('list')} className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-cyan-400 hover:text-cyan-300"><ArrowLeft size={16} /> Épargne</button>
+
+              {/* HÉRO */}
+              <div className="bg-gradient-to-br from-cyan-900/40 to-blue-600/10 border border-cyan-500/20 rounded-card p-8 relative overflow-hidden neon-pulse neon-pulse-cyan">
+                <div className="relative z-10 space-y-6">
+                  <div className="flex justify-between items-start gap-3">
+                    <div className="min-w-0">
+                      <p className="text-cyan-400 text-[11px] font-semibold uppercase tracking-widest mb-1 truncate">{avAccount.name} · BoursoBank Vie</p>
+                      <h2 className="text-5xl font-black tracking-tighter italic text-cyan-100"><Swap v={s.total}>{eurFmt(s.total)}</Swap></h2>
+                    </div>
+                    <button aria-label="Réglages de l'assurance vie" onClick={openAvSetup} className="ib text-cyan-300 hover:text-white"><Settings size={20} /></button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    {[['Versé net', eurFmt(s.invested), 'text-cyan-100'], ['Intérêts', `+${eurFmt(s.interest)}`, 'text-emerald-300'], ['Gain', `${gainPct >= 0 ? '+' : ''}${gainPct.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`, gainPct >= 0 ? 'text-emerald-300' : 'text-red-300']].map(([l, v, c]) => (
+                      <div key={l} className="bg-black/30 rounded-chip p-3">
+                        <p className="text-[11px] font-semibold uppercase text-cyan-400/80">{l}</p>
+                        <p className={`text-base font-black italic ${c}`}>{v}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* ACTIONS */}
+              <div className="grid grid-cols-2 gap-3">
+                {[['versement', 'Versement', 'hover:text-emerald-400'], ['interets', 'Rendement', 'hover:text-cyan-300'], ['arbitrage', 'Arbitrage', 'hover:text-white'], ['rachat', 'Rachat', 'hover:text-red-400']].map(([k, l, h]) => (
+                  <button key={k} onClick={() => openAvOp(k)} className={`bg-zinc-900 border border-white/10 py-3 px-2 min-h-[52px] rounded-chip text-[11px] font-semibold uppercase text-zinc-400 transition-colors flex items-center justify-center gap-1 ${h}`}><Plus size={14} /> {l}</button>
+                ))}
+              </div>
+
+              {askYield && (
+                <button onClick={() => openAvOp('interets')} className="w-full text-left bg-cyan-500/10 border border-cyan-500/30 rounded-tile p-5 space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-400">Rendement {lastYear}</p>
+                  <p className="text-sm font-semibold text-cyan-50 leading-snug">BoursoBank crédite les intérêts de {lastYear} en janvier. Dès qu'ils apparaissent, touche ici pour les saisir.</p>
+                </button>
+              )}
+
+              {/* ANTÉRIORITÉ FISCALE */}
+              {av.openedOn && (
+                <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-cyan-500/10 rounded-chip flex items-center justify-center text-cyan-400"><ShieldCheck size={20} /></div>
+                    <div>
+                      <p className="text-sm font-black italic uppercase text-zinc-200">{s.eightDone ? 'Contrat de plus de 8 ans' : `8 ans le ${fmtD(s.eightYears)}`}</p>
+                      <p className="text-[11px] text-zinc-500 font-semibold uppercase tracking-widest">Ouvert le {fmtD(av.openedOn)}</p>
+                    </div>
+                  </div>
+                  <div className="h-2 bg-black/40 rounded-full overflow-hidden"><div className="h-full bg-cyan-500 rounded-full" style={{ width: `${pct8}%` }} /></div>
+                  <p className="text-xs text-zinc-400 font-semibold leading-snug">{s.eightDone
+                    ? 'Sur un rachat, les gains profitent d\'un abattement annuel de 4 600 € (9 200 € pour un couple marié ou pacsé) avant impôt.'
+                    : 'Après 8 ans, les gains retirés profitent d\'un abattement annuel de 4 600 € (9 200 € pour un couple marié ou pacsé). Les versements gardent la date du contrat.'}</p>
+                </div>
+              )}
+
+              {/* SUPPORTS */}
+              {supports.length > 0 && (
+                <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-400">Supports</p>
+                  {supports.map(([name, amt]) => (
+                    <div key={name} className="space-y-1.5">
+                      <div className="flex justify-between gap-3 text-sm font-semibold"><span className="text-zinc-200 truncate">{name}</span><span className="text-zinc-100 shrink-0">{eurFmt(amt)}</span></div>
+                      <div className="h-1.5 bg-black/40 rounded-full overflow-hidden"><div className="h-full bg-cyan-500/70 rounded-full" style={{ width: `${s.total > 0 ? (amt / s.total) * 100 : 0}%` }} /></div>
+                    </div>
+                  ))}
+                  {supports.length > 1 && <p className="text-xs text-zinc-500 font-semibold leading-snug">Les unités de compte sont suivies au montant arbitré (pas de cours en direct).</p>}
+                </div>
+              )}
+
+              {/* RENDEMENTS */}
+              <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-3">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-400">Rendements par année</p>
+                {s.years.length ? s.years.slice().reverse().map(r => (
+                  <div key={r.year} className="flex justify-between items-center text-sm font-semibold">
+                    <span className="text-zinc-300">{r.year}{r.rate != null ? ` · ${r.rate.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} %` : ''}</span>
+                    <span className="text-emerald-300">+{eur2(r.interest)}</span>
+                  </div>
+                )) : <p className="text-xs text-zinc-400 font-semibold leading-snug">Aucun rendement saisi. Chaque janvier, ajoute les intérêts nets crédités avec « Rendement ».</p>}
+              </div>
+
+              {/* JOURNAL */}
+              <div className="space-y-3">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-400 pl-2">Journal du contrat</p>
+                {byYear.length === 0 && <p className="text-sm text-zinc-400 font-semibold pl-2">Aucune opération. Ajoute ton premier versement avec « Versement ».</p>}
+                {byYear.map((g, gi) => (
+                  <details key={g.year} open={gi === 0} className="bg-zinc-900/30 border border-white/5 rounded-card overflow-hidden">
+                    <summary className="flex justify-between items-center px-5 py-4 cursor-pointer text-sm font-black italic uppercase text-zinc-200">
+                      <span>{g.year}</span>
+                      <span className="text-[11px] not-italic font-semibold text-zinc-500">{g.ops.length} opération{g.ops.length > 1 ? 's' : ''}</span>
+                    </summary>
+                    <div className="px-5 pb-4 space-y-3">
+                      {g.ops.map(o => {
+                        const [lbl, color, sign] = OP[o.type] || ['Opération', 'text-zinc-300', ''];
+                        const canDelete = !!AV.removeOp(av, o.id);
+                        return (
+                          <div key={o.id} className="flex items-center justify-between gap-3 border-t border-white/5 pt-3 first:border-0 first:pt-0">
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-zinc-200">{lbl}{o.type === 'interets' ? ` ${o.year}` : ''}</p>
+                              <p className="text-[11px] text-zinc-500 font-semibold truncate">{fmtD(o.date)} · {o.type === 'arbitrage' ? `${o.from} → ${o.to}` : o.support}{o.note ? ` · ${o.note}` : ''}</p>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className={`text-sm font-black italic ${color}`}>{sign}{eur2(o.amount)}</span>
+                              <button aria-label="Modifier l'opération" onClick={() => openAvOp(o.type, o)} className="ib text-zinc-500 hover:text-cyan-400"><Pencil size={13} /></button>
+                              <button aria-label="Supprimer l'opération" disabled={!canDelete} title={canDelete ? 'Supprimer' : 'Une opération plus récente en dépend'} onClick={() => deleteAvOp(o)} className="ib text-zinc-500 hover:text-red-500 disabled:opacity-30"><Trash2 size={12} /></button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+        {activeTab === 'savings' && !(savingsView === 'av' && avView) && (
           <div className="space-y-10 page-transition" style={pageStyle}>
             {/* CARTE CYAN */}
             <div className="bg-gradient-to-br from-cyan-900/40 to-blue-600/10 border border-cyan-500/20 rounded-card p-9 relative overflow-hidden neon-pulse neon-pulse-cyan">
@@ -2083,6 +2288,11 @@ export default function NexusUltimateCloud() {
                     {peaAccount && acc.id === peaAccount.id && (
                       <button onClick={() => goTab('bourse')} className="mt-3 w-full py-2.5 rounded-chip border border-lime-500/30 text-[11px] font-semibold uppercase text-lime-300 hover:bg-lime-500/10 flex items-center justify-center gap-1">
                         {dcaView?.pending ? `${dcaView.pending.tier.label} −${Math.round(dcaView.pending.dd * 100)} % : renfort conseillé` : dcaPlan ? 'Mon DCA Bourse' : 'Configurer mon DCA Bourse'} <ChevronRight size={14} />
+                      </button>
+                    )}
+                    {avAccount && acc.id === avAccount.id && (
+                      <button onClick={() => (avView ? setSavingsView('av') : openAvSetup())} className="mt-3 w-full py-2.5 rounded-chip border border-cyan-500/30 text-[11px] font-semibold uppercase text-cyan-300 hover:bg-cyan-500/10 flex items-center justify-center gap-1">
+                        {avView ? 'Mon assurance vie' : 'Configurer mon assurance vie'} <ChevronRight size={14} />
                       </button>
                     )}
                     {acc.isPortfolio && ((acc.holdings || []).length > 0 || (Number(acc.cash) || 0) > 0) && (
@@ -3918,7 +4128,7 @@ export default function NexusUltimateCloud() {
                   );
                 })()}
 
-                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && modal.type !== 'bank' && !form.targetPending && (
+                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && modal.type !== 'bank' && modal.type !== 'av_setup' && modal.type !== 'av_op' && !form.targetPending && (
                   <div className="space-y-6">
                     {modal.type === 'expense' && (
                       <div className="flex gap-2 bg-black/50 p-1 rounded-chip">
@@ -3948,7 +4158,7 @@ export default function NexusUltimateCloud() {
                   <div className="space-y-2">
                     <p className="text-[11px] font-semibold uppercase text-zinc-500 pl-4">Compte Cible</p>
                     <div className="flex flex-wrap gap-2">
-                      {savingsAccounts.filter(isMoneyAccount).map(acc => (
+                      {savingsAccounts.filter(a => isMoneyAccount(a) && !(a.av?.ops || []).length).map(acc => (
                         <button type="button" key={acc.id} onClick={() => setForm({ ...form, targetAccount: acc.id })} className={`px-4 py-2 rounded-chip text-xs font-bold uppercase border ${form.targetAccount === acc.id ? 'bg-amber-500 border-amber-500 text-black' : 'border-zinc-800 text-zinc-500'}`}>{acc.name}</button>
                       ))}
                     </div>
@@ -4038,6 +4248,81 @@ export default function NexusUltimateCloud() {
                         <p>Chaque mois, dès que la VL du {DP.EXEC_DAY} (ou du jour ouvré suivant) est publiée, l'ordre s'ajoute au journal au prix réel, y compris pour les mois passés depuis le début. Tu peux le corriger avec ton relevé Boursorama ou le supprimer (mois sauté).</p>
                         <p>Les parts de Bourso Monde de ton PEA suivent le journal : la valeur dans Épargne se met à jour seule.</p>
                       </div>
+                      {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
+                    </div>
+                  );
+                })()}
+                {modal.type === 'av_setup' && (
+                  <div className="space-y-5">
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold uppercase text-cyan-400 pl-4">Date d'ouverture du contrat</p>
+                      <input type="date" max={btcToday} aria-label="Date d'ouverture" value={form.openedOn || ''} onChange={e => setForm({ ...form, openedOn: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-cyan-500 text-white [color-scheme:dark]" />
+                      <p className="text-xs text-zinc-400 font-semibold pl-4 leading-snug">Elle fixe la date des 8 ans (fiscalité allégée sur les gains).</p>
+                    </div>
+                    {!(avAccount?.av?.ops || []).length && (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-cyan-400 pl-4">Versé à l'ouverture (€, facultatif)</p>
+                        <input type="text" inputMode="decimal" aria-label="Versé à l'ouverture" value={form.firstAmount ?? ''} onChange={e => setForm({ ...form, firstAmount: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-cyan-500 text-white" placeholder="ex. 10 000" />
+                        <p className="text-xs text-zinc-400 font-semibold pl-4 leading-snug">Placé sur le {AV.EURO_FUND} BoursoBank. Les versements suivants se saisissent sur la page.</p>
+                      </div>
+                    )}
+                    {avAccount && !(avAccount.av?.ops || []).length && Number(avAccount.balance) > 0 && (
+                      <p className="text-xs font-semibold text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-tile p-4 leading-snug">Ta ligne « {avAccount.name} » affiche aujourd'hui {eurFmt(avAccount.balance)}. Dès la première opération saisie, son solde sera calculé à partir du journal (versements, rendements, arbitrages, rachats).</p>
+                    )}
+                    {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
+                  </div>
+                )}
+                {modal.type === 'av_op' && (() => {
+                  const t = form.avType;
+                  const by = avView?.stats.bySupport || {};
+                  const withMoney = Object.keys(by).filter(k => by[k] > 0);
+                  const chips = (list, key) => (
+                    <div className="flex flex-wrap gap-2">
+                      {list.map(x => (
+                        <button type="button" key={x} onClick={() => setForm({ ...form, [key]: x, err: '' })} className={`px-4 py-2 rounded-chip text-xs font-bold border ${form[key] === x ? 'bg-cyan-500 border-cyan-500 text-black' : 'border-zinc-800 text-zinc-400'}`}>{x}{by[x] ? ` · ${eurFmt(by[x])}` : ''}</button>
+                      ))}
+                    </div>
+                  );
+                  const label = (txt) => <p className="text-[11px] font-semibold uppercase text-cyan-400 pl-4">{txt}</p>;
+                  const input = 'w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-cyan-500 text-white';
+                  return (
+                    <div className="space-y-5">
+                      {!modal.data?.editId && (
+                        <div className="grid grid-cols-4 gap-1 bg-black/50 p-1 rounded-chip">
+                          {[['versement', 'Versement'], ['interets', 'Rendement'], ['arbitrage', 'Arbitrage'], ['rachat', 'Rachat']].map(([k, l]) => (
+                            <button type="button" key={k} onClick={() => setForm({ ...form, avType: k, err: '' })} className={`py-3 rounded-chip text-[11px] font-black uppercase ${t === k ? 'bg-cyan-500 text-black' : 'text-zinc-500'}`}>{l}</button>
+                          ))}
+                        </div>
+                      )}
+                      {t === 'interets' && <p className="text-xs font-semibold text-cyan-100/90 bg-cyan-500/10 border border-cyan-500/20 rounded-tile p-4 leading-snug">En janvier, BoursoBank crédite les intérêts de l'année passée. Recopie le montant <b>net</b> (après prélèvements sociaux) affiché dans les opérations du contrat, et le taux s'il est annoncé.</p>}
+                      <div className="space-y-2">
+                        {label(t === 'interets' ? 'Date du crédit' : "Date de l'opération")}
+                        <input type="date" max={btcToday} aria-label="Date" value={form.date || ''} onChange={e => setForm({ ...form, date: e.target.value, err: '' })} className={`${input} [color-scheme:dark]`} />
+                      </div>
+                      <div className="space-y-2">
+                        {label({ versement: 'Montant versé (€)', interets: 'Intérêts nets crédités (€)', arbitrage: 'Montant arbitré (€)', rachat: 'Montant retiré (€)' }[t])}
+                        <input type="text" inputMode="decimal" aria-label="Montant" value={form.amount ?? ''} onChange={e => setForm({ ...form, amount: e.target.value, err: '' })} className={input} />
+                      </div>
+                      {t === 'interets' && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-2">{label('Année rémunérée')}<input type="text" inputMode="numeric" maxLength={4} aria-label="Année rémunérée" value={form.year ?? ''} onChange={e => setForm({ ...form, year: e.target.value.replace(/[^0-9]/g, ''), err: '' })} className={input} /></div>
+                          <div className="space-y-2">{label('Taux servi (%)')}<input type="text" inputMode="decimal" aria-label="Taux servi" placeholder="facultatif" value={form.rate ?? ''} onChange={e => setForm({ ...form, rate: e.target.value, err: '' })} className={input} /></div>
+                        </div>
+                      )}
+                      {(t === 'versement' || t === 'rachat') && avSupports.length > 1 && (
+                        <div className="space-y-2">{label('Support')}{chips(t === 'rachat' ? withMoney : avSupports, 'support')}</div>
+                      )}
+                      {t === 'arbitrage' && (
+                        <>
+                          <div className="space-y-2">{label('Depuis')}{chips(withMoney.length ? withMoney : [AV.EURO_FUND], 'from')}</div>
+                          <div className="space-y-2">
+                            {label('Vers')}
+                            {avSupports.filter(x => x !== form.from).length > 0 && chips(avSupports.filter(x => x !== form.from), 'to')}
+                            <input type="text" aria-label="Support d'arrivée" placeholder="Nom du support (ex. ETF Monde)" value={form.to ?? ''} onChange={e => setForm({ ...form, to: e.target.value, err: '' })} className={input} />
+                          </div>
+                        </>
+                      )}
+                      <div className="space-y-2">{label('Note (facultatif)')}<input type="text" aria-label="Note" value={form.note ?? ''} onChange={e => setForm({ ...form, note: e.target.value, err: '' })} className={input} /></div>
                       {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
                     </div>
                   );
@@ -4433,6 +4718,10 @@ export default function NexusUltimateCloud() {
                   <button type="button" onClick={handleBtcPlanSave} className="w-full py-6 rounded-tile bg-orange-600 font-black text-xl uppercase shadow-xl">Enregistrer le plan</button>
                 ) : modal.type === 'dca_plan' ? (
                   <button type="button" onClick={handleDcaPlanSave} className="w-full py-6 rounded-tile bg-lime-600 font-black text-xl uppercase shadow-xl">Enregistrer</button>
+                ) : modal.type === 'av_setup' ? (
+                  <button type="button" onClick={handleAvSetup} className="w-full py-6 rounded-tile bg-cyan-600 font-black text-xl uppercase shadow-xl">Enregistrer</button>
+                ) : modal.type === 'av_op' ? (
+                  <button type="button" onClick={handleAvOp} className="w-full py-6 rounded-tile bg-cyan-600 font-black text-xl uppercase shadow-xl">{modal.data?.editId ? 'Enregistrer' : { versement: 'Valider le versement', interets: 'Valider le rendement', arbitrage: "Valider l'arbitrage", rachat: 'Valider le rachat' }[form.avType] || 'Valider'}</button>
                 ) : modal.type === 'dca_order' ? (
                   <button type="button" onClick={handleDcaOrderSave} className="w-full py-6 rounded-tile bg-lime-600 font-black text-xl uppercase shadow-xl">{modal.data?.editId ? 'Enregistrer' : "Valider l'achat"}</button>
                 ) : modal.type === 'btc_order' ? (
