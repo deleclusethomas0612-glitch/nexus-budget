@@ -1,4 +1,4 @@
-// Plan Bitcoin : DCA modulé par la jauge (Mayer Multiple = cours ÷ MM200 jours),
+// Plan Bitcoin : DCA modulé par la jauge (cours ÷ moyenne des MA_DAYS dernières clôtures),
 // renforts par paliers de baisse depuis le plus haut historique (ATH), prises de
 // profit par multiples du PRU. Règles écrites à froid (spec 2026-12-09) : les seuils
 // sont des constantes ici, volontairement NON modifiables depuis l'app.
@@ -11,12 +11,18 @@
 // PRU, quantité, soldQty et mois pointés sont DÉRIVÉS du journal (derivePlan), jamais stockés.
 // (Plan v1 sans `orders` : champs pru / soldQty / months stockés — migratePlan les retire.)
 
-// Zones de la jauge : borne haute exclusive, multiplicateur du DCA de base.
+// Fenêtre de la moyenne de la jauge (backtest déc. 2026 : 300 j > 200 j sur 5 et 7 ans).
+export const MA_DAYS = 300;
+// Zones de la jauge : borne haute exclusive, multiplicateur du DCA de base (le surplus
+// vient du budget), part de la réserve engagée (resPct : chaque mois au DCA ; 1 = toute
+// la réserve, dès que la zone est atteinte).
 export const ZONES = [
-  { id: 'soldes', label: 'Soldes', max: 0.8, mult: 1.5 },
-  { id: 'normal', label: 'Normal', max: 1.3, mult: 1 },
-  { id: 'cher', label: 'Cher', max: 1.8, mult: 0.5 },
-  { id: 'euphorie', label: 'Euphorie', max: Infinity, mult: 0 },
+  { id: 'fond', label: 'Fond', max: 0.6, mult: 2, resPct: 1 },
+  { id: 'profondes', label: 'Soldes profondes', max: 0.7, mult: 2, resPct: 0.15 },
+  { id: 'soldes', label: 'Soldes', max: 0.8, mult: 1.5, resPct: 0.05 },
+  { id: 'normal', label: 'Normal', max: 1.3, mult: 1, resPct: 0 },
+  { id: 'cher', label: 'Cher', max: 1.8, mult: 0.5, resPct: 0 },
+  { id: 'euphorie', label: 'Euphorie', max: Infinity, mult: 0, resPct: 0 },
 ];
 // Renforts : baisse depuis l'ATH du cycle → part de la réserve photographiée au 1er
 // renfort (null = toute la réserve restante).
@@ -27,7 +33,7 @@ export const BUY_TIERS = [
 ];
 // Réserve vide : renfort conseillé « de ta poche », en mois de DCA de base par palier.
 export const POCKET_MONTHS = { 0.40: 1, 0.55: 2, 0.70: 3 };
-export const SELL_TIERS = [2, 3, 5];   // multiples du PRU
+export const SELL_TIERS = [3, 5, 10];  // multiples du PRU (ventes converties en EURC → réserve)
 export const SELL_MIN_MAYER = 1.3;     // la jauge doit aussi être en zone Cher ou au-delà
 export const SELL_SHARE = 1 / 3;       // part de la part active (photographiée) vendue par palier
 export const SELL_RESET_MULT = 1.5;    // sous 1,5 × PRU, les paliers de profit se réarment
@@ -45,13 +51,13 @@ export const zoneFor = (mayer) => {
 export const marketFromCandles = (candles) => {
   const sorted = [...candles].sort((a, b) => b[0] - a[0]);
   const price = sorted.length ? sorted[0][4] : null;
-  const ma200 = sorted.length >= 200 ? sorted.slice(0, 200).reduce((s, c) => s + c[4], 0) / 200 : null;
+  const ma = sorted.length >= MA_DAYS ? sorted.slice(0, MA_DAYS).reduce((s, c) => s + c[4], 0) / MA_DAYS : null;
   let top = null;
   for (const c of sorted) if (!top || c[2] > top[2]) top = c;
   return {
     price,
-    ma200,
-    mayer: ma200 ? price / ma200 : null,
+    ma,
+    mayer: ma ? price / ma : null,
     ath: top ? top[2] : null,
     athAt: top ? new Date(top[0] * 1000).toISOString().slice(0, 10) : null,
   };
@@ -59,15 +65,15 @@ export const marketFromCandles = (candles) => {
 
 // Historique pour le graphe : [[ 'YYYY-MM-DD', clôture, jauge du jour | null ]] des
 // `days` derniers jours, du plus ancien au plus récent. Jauge = clôture ÷ moyenne des
-// 200 clôtures se terminant ce jour-là (null s'il en manque).
+// MA_DAYS clôtures se terminant ce jour-là (null s'il en manque).
 export const historyFromCandles = (candles, days) => {
   const asc = [...candles].sort((a, b) => a[0] - b[0]);
   const out = [];
   let sum = 0;
   for (let i = 0; i < asc.length; i++) {
     sum += asc[i][4];
-    if (i >= 200) sum -= asc[i - 200][4];
-    const ma = i >= 199 ? sum / 200 : null;
+    if (i >= MA_DAYS) sum -= asc[i - MA_DAYS][4];
+    const ma = i >= MA_DAYS - 1 ? sum / MA_DAYS : null;
     out.push([new Date(asc[i][0] * 1000).toISOString().slice(0, 10), asc[i][4], ma ? asc[i][4] / ma : null]);
   }
   return out.slice(-Math.max(1, Math.floor(num(days)) || 365));
@@ -214,7 +220,7 @@ export const migratePlan = (plan) => {
 // Retire les champs dérivés avant stockage.
 export const bare = (p) => {
   if (!p || !Array.isArray(p.orders)) return p;
-  const { pru: _pru, soldQty: _sq, months: _m, reserve: _r, ...rest } = p;
+  const { pru: _pru, soldQty: _sq, months: _m, reserve: _r, reserveEur: _re, reserveEurc: _rc, ...rest } = p;
   return rest;
 };
 
@@ -255,23 +261,29 @@ export const ordersStats = (orders) => {
   return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty, fees };
 };
 
-// Réserve dérivée : réserve de départ + DCA non investis (par mois validé) − renforts
-// (plafonnés à la réserve disponible) + profits encaissés.
+// Réserve dérivée, en deux parts : € (DCA non investis, restés sur Coinbase) et EURC
+// (profits des ventes). Renfort : EURC d'abord, puis €, plafonné au disponible.
+// `reserveSets` = réserve calée à la main (réglages) à une date : elle fait foi à ce
+// moment-là, les ordres postérieurs s'appliquent ensuite.
 const reserveOf = (plan) => {
-  let r = Math.max(0, num(plan.reserveInit));
+  let eur = Math.max(0, num(plan.reserveInit)), eurc = Math.max(0, num(plan.eurcInit));
   const orders = chrono(plan.orders);
   const dcaByMonth = {};
   orders.forEach(o => { if (o.month) dcaByMonth[o.month] = (dcaByMonth[o.month] || 0) + num(o.parts?.dca); });
+  const events = chrono([...orders, ...(plan.reserveSets || []).map(x => ({ ...x, isSet: true }))]);
   const credited = new Set();
-  for (const o of orders) {
+  for (const o of events) {
+    if (o.isSet) { eur = Math.max(0, num(o.eur)); eurc = Math.max(0, num(o.eurc)); continue; }
     if (o.month && !credited.has(o.month)) {
       credited.add(o.month);
-      r += Math.max(0, num(o.dcaBase ?? dcaAt(plan, o.month)) - dcaByMonth[o.month]);
+      eur += Math.max(0, num(o.dcaBase ?? dcaAt(plan, o.month)) - dcaByMonth[o.month]);
     }
-    r -= Math.min(Math.max(0, r), num(o.parts?.renfort));
-    r += num(o.parts?.profit);
+    let need = num(o.parts?.renfort);
+    const fromEurc = Math.min(eurc, need); eurc -= fromEurc; need -= fromEurc;
+    eur -= Math.min(eur, need);
+    eurc += num(o.parts?.profit);
   }
-  return Math.max(0, r);
+  return { eur: Math.max(0, eur), eurc: Math.max(0, eurc), total: Math.max(0, eur) + Math.max(0, eurc) };
 };
 
 // Plan enrichi des champs dérivés (pru, soldQty, months, reserve) attendus par les règles.
@@ -286,7 +298,8 @@ export const derivePlan = (plan) => {
     const share = num(o.eur) > 0 ? num(o.parts?.dca) / num(o.eur) : 0;
     months[o.month] = { ...m, eur: m.eur + num(o.parts?.dca), btc: m.btc + num(o.btc) * share };
   }
-  return { ...p, pru: s.pru, soldQty: s.soldQty, months, reserve: reserveOf(p) };
+  const r = reserveOf(p);
+  return { ...p, pru: s.pru, soldQty: s.soldQty, months, reserve: r.total, reserveEur: r.eur, reserveEurc: r.eurc };
 };
 
 const isCurrentMonth = (ctx, date) => !!ctx?.today && date?.slice(0, 7) === ctx.today.slice(0, 7);
@@ -322,6 +335,16 @@ const dcaFor = (p, ctx, date, excludeId, att) => {
   return { zone, planned, month, already, validated: done.length > 0 };
 };
 
+// Part de la réserve engagée selon la zone : resPct de ce qui reste après les paliers,
+// une fois par mois (au DCA) ; zone Fond (resPct 1) : toute la réserve, à tout moment.
+const zoneReserve = (p, zone, validated, tiersFromReserve) => {
+  const pct = num(zone?.resPct);
+  const avail = Math.max(0, num(p.reserve) - tiersFromReserve);
+  if (!(pct > 0) || !(avail > 0)) return { amount: 0, pct };
+  if (pct >= 1) return { amount: round2(avail), pct };
+  return { amount: validated ? 0 : Math.round(avail * pct), pct };
+};
+
 // LE conseil du moment : un seul chiffre d'achat (DCA restant du mois + renfort) et/ou
 // de vente (paliers de profit en attente).
 export const currentAdvice = (plan, ctx) => {
@@ -329,13 +352,14 @@ export const currentAdvice = (plan, ctx) => {
   const d = dcaFor(p, ctx, ctx.today);
   const dca = d.validated ? Math.max(0, d.planned - d.already) : d.planned;
   const renfort = renfortAdvice(p, ctx.market);
+  const zoneRes = zoneReserve(p, d.zone, d.validated, renfort.fromReserve ? renfort.amount : 0);
   const qty = ordersStats(p.orders).qty;
   const sells = sellTiers(p, qty, ctx.market).filter(t => t.reached && !t.done);
   const sellBtc = sells.reduce((s, t) => s + t.btc, 0);
   return {
     zone: d.zone, planned: d.planned, dca, dcaValidated: d.validated,
     toReserve: Math.max(0, dcaAt(p, ctx.today.slice(0, 7)) - d.planned),
-    renfort, buyTotal: dca + renfort.amount,
+    renfort, zoneRes, buyTotal: dca + renfort.amount + zoneRes.amount,
     sell: { btc: Math.min(sellBtc, qty), eur: Math.round(Math.min(sellBtc, qty) * num(ctx.market?.price)), mults: sells.map(t => t.mult) },
   };
 };
@@ -360,7 +384,9 @@ export const categorize = (plan, ctx, { date, side, eur, excludeId = null, month
   let rest = round2(e - parts.dca);
   if (rest > 0 && isCurrentMonth(ctx, date)) {
     const r = renfortAdvice(p, ctx.market);
-    if (r.amount > 0) { parts.renfort = Math.min(rest, r.amount); tiers = r.tiers; rest = round2(rest - parts.renfort); }
+    const zr = zoneReserve(p, zoneFor(ctx.market?.mayer), d.validated, r.fromReserve ? r.amount : 0);
+    const want = r.amount + zr.amount;
+    if (want > 0) { parts.renfort = Math.min(rest, want); tiers = r.amount > 0 ? r.tiers : []; rest = round2(rest - parts.renfort); }
   }
   parts.libre = rest;
   const validates = parts.dca > 0 || (e === 0);
@@ -440,20 +466,26 @@ export const removeOrder = (plan, id) => {
 
 // Réglages : DCA de base, réserve actuelle voulue (→ réserve de départ recalculée),
 // paliers cochés. Part du cycle synchronisé sur le marché actuel.
-export const updatePlan = (plan, { dcaBase, reserve, buyDone = [], sellDone = [], startMonth, dcaSteps }, qty, market) => {
+export const updatePlan = (plan, { dcaBase, reserve, reserveEur, reserveEurc, buyDone = [], sellDone = [], startMonth, dcaSteps, today }, qty, market) => {
   const base = syncCycle(derivePlan(migratePlan(plan)), market);
-  const target = Math.max(0, num(reserve));
+  // Réserve voulue : deux parts saisies, ou un total (la part EURC actuelle est gardée).
+  const tEurc = reserveEurc !== undefined ? Math.max(0, num(reserveEurc)) : Math.min(num(base.reserveEurc), Math.max(0, num(reserve)));
+  const tEur = reserveEur !== undefined ? Math.max(0, num(reserveEur)) : Math.max(0, num(reserve)) - tEurc;
+  const target = tEur + tEurc;
   const steps = dcaSteps
     ? dcaSteps.filter(x => /^\d{4}-\d{2}$/.test(x?.from || '') && num(x.amount) > 0).map(x => ({ from: x.from, amount: num(x.amount) })).sort((a, b) => (a.from < b.from ? -1 : 1))
     : (base.dcaSteps || []);
   const dca = steps.length ? steps[steps.length - 1].amount : num(dcaBase);
   const start = startMonth === undefined ? (base.startMonth ?? null) : (/^\d{4}-\d{2}$/.test(startMonth || '') ? startMonth : null);
-  const next = { ...base, dcaBase: dca, dcaSteps: steps, startMonth: start };
-  let init = num(base.reserveInit);
-  for (let i = 0; i < 4; i++) init += target - reserveOf({ ...next, reserveInit: init });
+  const cur = reserveOf({ ...base, dcaBase: dca, dcaSteps: steps });
+  const changed = Math.abs(cur.eur - tEur) > 0.005 || Math.abs(cur.eurc - tEurc) > 0.005;
+  const date = today || new Date().toISOString().slice(0, 10);
+  const reserveSets = changed
+    ? [...(base.reserveSets || []), { id: Date.now(), date, eur: round2(tEur), eurc: round2(tEurc) }]
+    : (base.reserveSets || []);
+  const next = { ...base, dcaBase: dca, dcaSteps: steps, startMonth: start, reserveSets };
   return bare({
     ...next,
-    reserveInit: init,
     cycle: {
       ...base.cycle,
       buyDone: [...buyDone],

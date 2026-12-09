@@ -158,8 +158,10 @@ const MODAL_TITLES = {
   btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin',
 };
 // Pastille de zone du Plan Bitcoin.
-const BTC_ZONE_LABEL = { soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
+const BTC_ZONE_LABEL = { fond: 'Fond', profondes: 'Soldes profondes', soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
 const BTC_ZONE_STYLE = {
+  fond: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+  profondes: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
   soldes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   normal: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   cher: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
@@ -327,7 +329,7 @@ export default function NexusUltimateCloud() {
   const [cryptoPrices, setCryptoPrices] = useState({}); // { sym: { price, at } } — cours EUR live
   const [cryptoLoading, setCryptoLoading] = useState(false);
   const [cryptoDraft, setCryptoDraft] = useState({});   // { sym, qty } dans la modale
-  const [btcMarket, setBtcMarket] = useState(null);     // Plan Bitcoin : { price, ma200, mayer, ath, athAt, at } live
+  const [btcMarket, setBtcMarket] = useState(null);     // Plan Bitcoin : { price, ma (300 j), mayer, ath, athAt, history } live
   const [dueDraft, setDueDraft] = useState([]);         // [{ id, date, amount }] dans la modale Échéances
 
   // --- Tiroir de saisie : on ne perd jamais une saisie en le fermant ---
@@ -1072,7 +1074,8 @@ export default function NexusUltimateCloud() {
     setForm({
       startMonth: p?.startMonth || '',
       dcaSteps: steps.map((x, i) => ({ id: i + 1, from: x.from, amount: String(x.amount ?? '') })),
-      reserve: p ? String(Math.round((p.reserve ?? 0) * 100) / 100) : '',
+      reserveEur: p ? String(Math.round((p.reserveEur ?? p.reserve ?? 0) * 100) / 100) : '',
+      reserveEurc: p ? String(Math.round((p.reserveEurc ?? 0) * 100) / 100) : '',
       buyDone: p?.cycle?.buyDone || [], sellDone: p?.cycle?.sellDone || [],
     });
     setModal({ open: true, type: 'btc_plan', data: btcAsset });
@@ -1080,7 +1083,8 @@ export default function NexusUltimateCloud() {
 
   const handleBtcPlanSave = () => {
     if (!btcAsset) return;
-    const reserve = Math.max(0, toNum(form.reserve) || 0);
+    const reserveEur = Math.max(0, toNum(form.reserveEur) || 0), reserveEurc = Math.max(0, toNum(form.reserveEurc) || 0);
+    const reserve = reserveEur + reserveEurc;
     const dcaSteps = (form.dcaSteps || []).map(x => ({ from: x.from, amount: toNum(x.amount) })).filter(x => /^\d{4}-\d{2}$/.test(x.from || '') && x.amount > 0);
     if (!dcaSteps.length) { setForm({ ...form, err: 'Indique ton DCA mensuel et le mois où il commence.' }); return; }
     const startMonth = /^\d{4}-\d{2}$/.test(form.startMonth || '') ? form.startMonth : null;
@@ -1092,11 +1096,11 @@ export default function NexusUltimateCloud() {
     const market = lite.price ? lite : null;
     if (p) {
       const qty = ordersStats(migratePlan(p).orders).qty;
-      const plan = updatePlan(p, { dcaBase, reserve, buyDone, sellDone, startMonth, dcaSteps }, qty, market);
+      const plan = updatePlan(p, { dcaBase, reserveEur, reserveEurc, buyDone, sellDone, startMonth, dcaSteps, today: btcToday }, qty, market);
       setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan, qty } : a)));
     } else {
       // Zéro strict : le journal démarre vide, la quantité BTC repart de 0.
-      const plan = updatePlan(migratePlan(newPlan({ dcaBase, reserve, buyDone, sellDone }, 0, market)), { dcaBase, reserve, buyDone, sellDone, startMonth, dcaSteps }, 0, market);
+      const plan = updatePlan(migratePlan(newPlan({ dcaBase, reserve, buyDone, sellDone }, 0, market)), { dcaBase, reserveEur, reserveEurc, buyDone, sellDone, startMonth, dcaSteps, today: btcToday }, 0, market);
       setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan, qty: 0 } : a)));
     }
     setModal({ open: false, type: '', data: null });
@@ -1937,7 +1941,7 @@ export default function NexusUltimateCloud() {
             const last = bands[bands.length - 1];
             if (last && last.zone === r.zone) last.x2 = r.d; else bands.push({ zone: r.zone, x1: r.d, x2: r.d });
           });
-          const ZONE_FILL = { soldes: '#06b6d4', normal: '#10b981', cher: '#f59e0b', euphorie: '#ef4444' };
+          const ZONE_FILL = { fond: '#8b5cf6', profondes: '#3b82f6', soldes: '#06b6d4', normal: '#10b981', cher: '#f59e0b', euphorie: '#ef4444' };
           const gaugePos = (m) => Math.min(100, Math.max(0, ((m - 0.4) / (2.2 - 0.4)) * 100));
           const KIND = { dca: 'DCA', renfort: 'Renfort', profit: 'Profit', libre: 'Libre' };
           const ath = v.plan.cycle?.ath || v.market?.ath;
@@ -1954,7 +1958,7 @@ export default function NexusUltimateCloud() {
                   <div>
                     <p className="text-orange-400 text-[11px] font-semibold uppercase tracking-widest mb-1">Capital Bitcoin</p>
                     <h2 className="text-5xl font-black tracking-tighter italic text-orange-100"><Swap v={Math.round(value + reserve)}>{priced ? eurFmt(value + reserve) : '—'}</Swap></h2>
-                    <p className="text-xs font-semibold text-orange-200/70 mt-1">{priced ? `BTC ${eurFmt(value)} + réserve ${eurFmt(reserve)}` : 'Cours indisponible — réessaie avec MAJ cours'}</p>
+                    <p className="text-xs font-semibold text-orange-200/70 mt-1">{priced ? `BTC ${eurFmt(value)} + réserve ${eurFmt(reserve)} (${eurFmt(v.plan.reserveEur)} · ${eurFmt(v.plan.reserveEurc)} EURC)` : 'Cours indisponible — réessaie avec MAJ cours'}</p>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Investi</p><p className="font-bold text-zinc-100">{eurFmt(s.invested)}</p></div>
@@ -1968,13 +1972,15 @@ export default function NexusUltimateCloud() {
                 </div>
               </div>
 
-              {/* PHASE DE MARCHÉ : valeurs réelles, seuils en €, graphe cours vs moyenne 200 j, méthode */}
+              {/* PHASE DE MARCHÉ : valeurs réelles, seuils en €, graphe cours vs moyenne 300 j, méthode */}
               {(() => {
                 const m = v.market || {};
-                const ma = m.ma200;
+                const ma = m.ma ?? m.ma200 ?? null;
                 const fmt2 = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
                 const zonesEur = ma ? [
-                  { id: 'soldes', label: 'Soldes', range: `cours < ${eurFmt(ma * 0.8)}`, jauge: '< 0,8', action: 'DCA ×1,5' },
+                  { id: 'fond', label: 'Fond', range: `cours < ${eurFmt(ma * 0.6)}`, jauge: '< 0,6', action: '×2 + toute la réserve' },
+                  { id: 'profondes', label: 'Profondes', range: `${eurFmt(ma * 0.6)} → ${eurFmt(ma * 0.7)}`, jauge: '0,6 → 0,7', action: '×2 + 15 % réserve' },
+                  { id: 'soldes', label: 'Soldes', range: `${eurFmt(ma * 0.7)} → ${eurFmt(ma * 0.8)}`, jauge: '0,7 → 0,8', action: '×1,5 + 5 % réserve' },
                   { id: 'normal', label: 'Normal', range: `${eurFmt(ma * 0.8)} → ${eurFmt(ma * 1.3)}`, jauge: '0,8 → 1,3', action: 'DCA ×1' },
                   { id: 'cher', label: 'Cher', range: `${eurFmt(ma * 1.3)} → ${eurFmt(ma * 1.8)}`, jauge: '1,3 → 1,8', action: 'DCA ×0,5' },
                   { id: 'euphorie', label: 'Euphorie', range: `cours > ${eurFmt(ma * 1.8)}`, jauge: '≥ 1,8', action: 'pause DCA' },
@@ -1984,7 +1990,7 @@ export default function NexusUltimateCloud() {
                   .filter((h, i) => h[2] && (i % step2 === 0 || i === hist.length - 1))
                   .map(h => {
                     const avg = h[1] / h[2];
-                    return { d: h[0], close: Math.round(h[1]), ma: Math.round(avg), lo: Math.round(avg * 0.8), hi: Math.round(avg * 1.3), top: Math.round(avg * 1.8), mayer: h[2] };
+                    return { d: h[0], close: Math.round(h[1]), ma: Math.round(avg), bot: Math.round(avg * 0.6), lo: Math.round(avg * 0.8), hi: Math.round(avg * 1.3), top: Math.round(avg * 1.8), mayer: h[2] };
                   });
                 return (
                   <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-5">
@@ -1996,7 +2002,7 @@ export default function NexusUltimateCloud() {
                     {/* Valeurs réelles */}
                     <div className="grid grid-cols-2 gap-3">
                       <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Cours BTC</p><p className="font-black text-zinc-100">{m.price ? eurFmt(m.price) : '—'}</p></div>
-                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Moyenne 200 jours</p><p className="font-black text-orange-300">{ma ? eurFmt(ma) : '—'}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Moyenne 300 jours</p><p className="font-black text-orange-300">{ma ? eurFmt(ma) : '—'}</p></div>
                       <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Jauge</p><p className="font-black text-zinc-100">{m.mayer != null ? fmt2(m.mayer) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.mayer != null ? `${m.mayer < 1 ? Math.round((1 - m.mayer) * 100) + ' % sous' : Math.round((m.mayer - 1) * 100) + ' % au-dessus de'} la moyenne` : ''}</p></div>
                       <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Plus haut historique</p><p className="font-black text-zinc-100">{ath ? eurFmt(ath) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.athAt ? `le ${m.athAt.split('-').reverse().join('/')}` : ''}{fall != null ? ` · ${fall} % plus bas aujourd'hui` : ''}</p></div>
                     </div>
@@ -2005,7 +2011,9 @@ export default function NexusUltimateCloud() {
                     {m.mayer != null && (
                       <div className="space-y-2">
                         <div className="relative h-3 rounded-full overflow-hidden flex">
-                          <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8)}%` }} />
+                          <div className="h-full bg-violet-500/70" style={{ width: `${gaugePos(0.6)}%` }} />
+                          <div className="h-full bg-blue-500/70" style={{ width: `${gaugePos(0.7) - gaugePos(0.6)}%` }} />
+                          <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8) - gaugePos(0.7)}%` }} />
                           <div className="h-full bg-emerald-500/70" style={{ width: `${gaugePos(1.3) - gaugePos(0.8)}%` }} />
                           <div className="h-full bg-amber-500/70" style={{ width: `${gaugePos(1.8) - gaugePos(1.3)}%` }} />
                           <div className="h-full bg-red-500/70 flex-1" />
@@ -2022,19 +2030,19 @@ export default function NexusUltimateCloud() {
                         <p className="text-[11px] font-semibold uppercase text-zinc-500">Les zones, en euros aujourd'hui</p>
                         {zonesEur.map(z => (
                           <div key={z.id} className={`flex justify-between items-center gap-2 px-3 py-2 rounded-chip border text-xs font-semibold ${v.zone?.id === z.id ? BTC_ZONE_STYLE[z.id] : 'border-white/5 text-zinc-400'}`}>
-                            <span className="w-16 shrink-0">{z.label}</span>
+                            <span className="w-20 shrink-0">{z.label}</span>
                             <span className="flex-1 text-right">{z.range}</span>
-                            <span className="w-20 shrink-0 text-right">{z.action}</span>
+                            <span className="w-28 shrink-0 text-right">{z.action}</span>
                           </div>
                         ))}
                         {ath > 0 && <p className="text-[11px] font-semibold text-zinc-500 pt-1">Renforts : −40 % = {eurFmt(ath * 0.6)} · −55 % = {eurFmt(ath * 0.45)} · −70 % = {eurFmt(ath * 0.3)}</p>}
                       </div>
                     )}
 
-                    {/* Graphe : cours vs moyenne 200 j et limites des zones */}
+                    {/* Graphe : cours vs moyenne 300 j et limites des zones */}
                     {phaseRows.length > 1 ? (
                       <div data-no-swipe className="space-y-2">
-                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Le cours face à sa moyenne 200 jours</p>
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Le cours face à sa moyenne 300 jours</p>
                         <div className="h-60 -ml-3 touch-none">
                           <ResponsiveContainer width="100%" height="100%">
                             <ComposedChart data={phaseRows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -2048,7 +2056,7 @@ export default function NexusUltimateCloud() {
                                   <div className="bg-zinc-950/95 border border-white/10 rounded-chip px-3 py-2 text-xs font-semibold space-y-0.5">
                                     <p className="text-zinc-400">{r.d.split('-').reverse().join('/')}</p>
                                     <p className="text-zinc-100">Cours {eurFmt(r.close)}</p>
-                                    <p className="text-orange-300">Moyenne 200 j {eurFmt(r.ma)}</p>
+                                    <p className="text-orange-300">Moyenne 300 j {eurFmt(r.ma)}</p>
                                     <p className="text-zinc-300">Jauge {fmt2(r.mayer)}{z ? ` · ${z.label}` : ''}</p>
                                   </div>
                                 );
@@ -2056,6 +2064,7 @@ export default function NexusUltimateCloud() {
                               <Line dataKey="top" stroke="#ef4444" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
                               <Line dataKey="hi" stroke="#f59e0b" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
                               <Line dataKey="lo" stroke="#06b6d4" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
+                              <Line dataKey="bot" stroke="#8b5cf6" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
                               <Line dataKey="ma" stroke="#fb923c" strokeWidth={2} dot={false} isAnimationActive={false} />
                               <Line dataKey="close" stroke="#e4e4e7" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                             </ComposedChart>
@@ -2063,10 +2072,11 @@ export default function NexusUltimateCloud() {
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-zinc-400">
                           <span><span className="text-zinc-200">━</span> cours</span>
-                          <span><span className="text-orange-400">━</span> moyenne 200 j</span>
+                          <span><span className="text-orange-400">━</span> moyenne 300 j</span>
                           <span><span className="text-red-400">┅</span> ×1,8 Euphorie</span>
                           <span><span className="text-amber-400">┅</span> ×1,3 Cher</span>
                           <span><span className="text-cyan-400">┅</span> ×0,8 Soldes</span>
+                          <span><span className="text-violet-400">┅</span> ×0,6 Fond</span>
                         </div>
                         <p className="text-[11px] font-semibold text-zinc-500">Échelle logarithmique : un même écart vertical = un même pourcentage. Sous la ligne bleue = Soldes, au-dessus de la rouge = Euphorie.</p>
                       </div>
@@ -2077,9 +2087,10 @@ export default function NexusUltimateCloud() {
                       <summary className="cursor-pointer list-none flex justify-between items-center text-[11px] font-semibold uppercase tracking-widest text-orange-300">Comment on calcule <ChevronRight size={14} className="transition-transform group-open:rotate-90" /></summary>
                       <div className="pt-3 space-y-2 text-xs font-semibold text-zinc-300 leading-relaxed">
                         <p><b className="text-zinc-100">Les données.</b> Cours quotidiens BTC-EUR de Coinbase depuis 2015, récupérés à l'ouverture de l'app et avec « MAJ cours » (mis en cache 6 h côté serveur).</p>
-                        <p><b className="text-zinc-100">Moyenne 200 jours.</b> La moyenne des 200 derniers cours de clôture (≈ 7 mois). Elle lisse les à-coups : c'est la tendance de fond du Bitcoin.{ma ? ` Aujourd'hui : ${eurFmt(ma)}.` : ''}</p>
-                        <p><b className="text-zinc-100">La jauge</b> (appelée « Mayer Multiple ») = cours ÷ moyenne 200 jours.{m.mayer != null && m.price && ma ? ` Aujourd'hui : ${eurFmt(m.price)} ÷ ${eurFmt(ma)} = ${fmt2(m.mayer)}.` : ''} À 1, le cours est pile sur sa tendance ; à 0,72 il est 28 % en dessous ; à 2, il vaut le double.</p>
-                        <p><b className="text-zinc-100">Les zones.</b> Historiquement, les creux de cycle se sont faits sous 0,8 et les sommets entre 2,4 et 5. Comme chaque cycle monte moins haut que le précédent, on a abaissé les seuils : 0,8 / 1,3 / 1,8. Ils sont figés dans l'app pour ne pas être changés sous le coup de l'émotion.</p>
+                        <p><b className="text-zinc-100">Moyenne 300 jours.</b> La moyenne des 300 derniers cours de clôture (≈ 10 mois). Elle lisse les à-coups : c'est la tendance de fond du Bitcoin. On l'a préférée à la classique moyenne 200 jours : sur 100 scénarios de 5 et 7 ans depuis 2018, elle a donné de meilleurs résultats et de meilleurs pires cas.{ma ? ` Aujourd'hui : ${eurFmt(ma)}.` : ''}</p>
+                        <p><b className="text-zinc-100">La jauge</b> = cours ÷ moyenne 300 jours (même principe que le « Mayer Multiple », qui utilise 200 jours).{m.mayer != null && m.price && ma ? ` Aujourd'hui : ${eurFmt(m.price)} ÷ ${eurFmt(ma)} = ${fmt2(m.mayer)}.` : ''} À 1, le cours est pile sur sa tendance ; à 0,72 il est 28 % en dessous ; à 2, il vaut le double.</p>
+                        <p><b className="text-zinc-100">Les zones.</b> Sous 0,8 ce sont les soldes : DCA ×1,5 et 5 % de la réserve chaque mois. Sous 0,7, soldes profondes : DCA ×2 et 15 % de la réserve. Sous 0,6, c'est le fond (fin 2018, mars 2020, juin 2022) : DCA ×2 et toute la réserve. Au-dessus de 1,3 on lève le pied, au-delà de 1,8 pause. Les seuils sont figés dans l'app pour ne pas être changés sous le coup de l'émotion.</p>
+                        <p><b className="text-zinc-100">La réserve</b> a deux poches : les euros des mois en pause (sur Coinbase) et l'EURC des ventes (à ×3 / ×5 / ×10 ton prix moyen, jauge ≥ 1,3, 1/3 de la part active). Un renfort puise d'abord l'EURC, puis les euros.</p>
                         <p><b className="text-zinc-100">Le plus haut historique</b> est le prix le plus élevé atteint en séance depuis 2015. Les paliers de renfort (−40 / −55 / −70 %) se mesurent depuis lui ; un nouveau record réarme les paliers.</p>
                         <p className="text-zinc-500">Ce sont des repères tirés du passé, pas des prédictions.</p>
                       </div>
@@ -2210,26 +2221,53 @@ export default function NexusUltimateCloud() {
                 </div>
                 {orders.length === 0 ? (
                   <p className="text-center text-sm text-zinc-500 font-medium leading-relaxed py-6 px-6">Ton premier achat apparaîtra ici. Touche + Ordre, ou « C'est fait » sur la carte du plan.</p>
-                ) : orders.map(o => {
-                  const pause = !(Number(o.btc) > 0);
-                  const canDelete = !!removeOrder(migratePlan(btcAsset.plan), o.id);
-                  return (
-                    <div key={o.id} className="bg-zinc-900/30 border border-white/5 p-4 rounded-tile flex justify-between items-center gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-zinc-200">
-                          <span className={o.side === 'sell' ? 'text-red-300' : 'text-emerald-300'}>{pause ? (o.month ? 'Pause' : 'Palier noté') : o.side === 'sell' ? 'Vente' : 'Achat'}</span>
-                          <span className="text-zinc-500"> · {pause ? 'DCA' : Object.entries(o.parts || {}).filter(([, x]) => x > 0).map(([k, x]) => `${KIND[k]}${(o.parts.libre > 0 || Object.values(o.parts).filter(y => y > 0).length > 1) ? ` ${eurFmt(x)}` : ''}${k === 'renfort' && o.tiers?.length ? ` −${o.tiers.map(d => Math.round(d * 100)).join('/')} %` : ''}${k === 'profit' && o.mults?.length ? ` ×${o.mults.join('/')}` : ''}`).join(' + ')}</span>
-                        </p>
-                        <p className="text-[11px] font-mono text-zinc-500">{o.date.split('-').reverse().join('/')}{!pause && ` · ${btcFmt(o.btc)} BTC · ${eurFmt(o.eur / o.btc)}/BTC`}{orderFee(o) != null && ` · frais ${orderFee(o).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €`}</p>
+                ) : (() => {
+                  // Regroupé par mois (le plus récent en haut), fermé par défaut : on déroule au clic.
+                  const MN = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+                  const groups = [];
+                  orders.forEach(o => { const k = o.date.slice(0, 7); const g = groups[groups.length - 1]; if (g && g.k === k) g.list.push(o); else groups.push({ k, list: [o] }); });
+                  const row = (o) => {
+                    const pause = !(Number(o.btc) > 0);
+                    const canDelete = !!removeOrder(migratePlan(btcAsset.plan), o.id);
+                    return (
+                      <div key={o.id} className="bg-zinc-900/30 border border-white/5 p-4 rounded-tile flex justify-between items-center gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-zinc-200">
+                            <span className={o.side === 'sell' ? 'text-red-300' : 'text-emerald-300'}>{pause ? (o.month ? 'Pause' : 'Palier noté') : o.side === 'sell' ? 'Vente' : 'Achat'}</span>
+                            <span className="text-zinc-500"> · {pause ? 'DCA' : Object.entries(o.parts || {}).filter(([, x]) => x > 0).map(([k, x]) => `${KIND[k]}${(o.parts.libre > 0 || Object.values(o.parts).filter(y => y > 0).length > 1) ? ` ${eurFmt(x)}` : ''}${k === 'renfort' && o.tiers?.length ? ` −${o.tiers.map(d => Math.round(d * 100)).join('/')} %` : ''}${k === 'profit' && o.mults?.length ? ` ×${o.mults.join('/')}` : ''}`).join(' + ')}</span>
+                          </p>
+                          <p className="text-[11px] font-mono text-zinc-500">{o.date.split('-').reverse().join('/')}{!pause && ` · ${btcFmt(o.btc)} BTC · ${eurFmt(o.eur / o.btc)}/BTC`}{orderFee(o) != null && ` · frais ${orderFee(o).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €`}</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className={`font-black italic ${o.side === 'sell' ? 'text-red-300' : 'text-zinc-100'}`}>{o.side === 'sell' ? '+' : '−'}{eurFmt(o.eur)}</span>
+                          <button aria-label="Modifier l'ordre" onClick={() => openEditOrder(o)} className="ib text-zinc-500 hover:text-orange-400"><Pencil size={13} /></button>
+                          {canDelete && <button aria-label="Supprimer l'ordre" onClick={() => deleteBtcOrder(o)} className="ib text-zinc-500 hover:text-red-500"><Trash2 size={13} /></button>}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className={`font-black italic ${o.side === 'sell' ? 'text-red-300' : 'text-zinc-100'}`}>{o.side === 'sell' ? '+' : '−'}{eurFmt(o.eur)}</span>
-                        <button aria-label="Modifier l'ordre" onClick={() => openEditOrder(o)} className="ib text-zinc-500 hover:text-orange-400"><Pencil size={13} /></button>
-                        {canDelete && <button aria-label="Supprimer l'ordre" onClick={() => deleteBtcOrder(o)} className="ib text-zinc-500 hover:text-red-500"><Trash2 size={13} /></button>}
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  };
+                  return groups.map(g => {
+                    const buy = g.list.filter(o => o.side !== 'sell').reduce((t, o) => t + Number(o.eur), 0);
+                    const sell = g.list.filter(o => o.side === 'sell').reduce((t, o) => t + Number(o.eur), 0);
+                    return (
+                      <details key={g.k} className="group bg-zinc-900/30 border border-white/5 rounded-tile">
+                        <summary className="px-4 py-3 flex justify-between items-center gap-3 cursor-pointer list-none">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <ChevronRight size={14} className="text-zinc-500 shrink-0 transition-transform group-open:rotate-90" />
+                            <span className="text-sm font-bold text-zinc-200 capitalize">{MN[Number(g.k.slice(5)) - 1]} {g.k.slice(0, 4)}</span>
+                            <span className="text-[11px] font-semibold text-zinc-500">{g.list.length} ordre{g.list.length > 1 ? 's' : ''}</span>
+                          </span>
+                          <span className="text-[11px] font-semibold text-right shrink-0">
+                            {buy > 0 && <span className="text-zinc-200">−{eurFmt(buy)}</span>}
+                            {sell > 0 && <span className="text-red-300">{buy > 0 ? ' · ' : ''}+{eurFmt(sell)}</span>}
+                            {buy === 0 && sell === 0 && <span className="text-zinc-500">pause</span>}
+                          </span>
+                        </summary>
+                        <div className="px-2 pb-2 space-y-2">{g.list.map(row)}</div>
+                      </details>
+                    );
+                  });
+                })()}
               </div>
             </div>
           );
@@ -2280,18 +2318,23 @@ export default function NexusUltimateCloud() {
                   const below = v.market.mayer != null ? Math.round((1 - v.market.mayer) * 100) : null;
                   const zid = v.zone?.id;
                   const r = a.renfort;
-                  const story = r.amount > 0 && !r.fromReserve
+                  const zr = a.zoneRes || { amount: 0, pct: 0 };
+                  const story = zid === 'fond' && zr.amount > 0
+                    ? `Le Bitcoin est ${below} % sous sa tendance de fond : c'est le fond de cycle, le moment le plus rare (fin 2018, mars 2020, juin 2022). Toute ta réserve a été mise de côté pour ce jour-là. Ta stratégie dit : tout dedans.`
+                    : r.amount > 0 && !r.fromReserve
                     ? `Le Bitcoin est ${fall} % sous son record. Ces prix-là ne durent jamais : c'est maintenant que ton prix moyen se construit. Si ton budget le permet, ajoute ${eurFmt(r.amount)} à ton DCA — c'est ce que ta stratégie prévoit pour ce moment.`
                     : r.amount > 0
                       ? `Le Bitcoin est ${fall} % sous son record. Ta réserve existe exactement pour ce moment : c'est l'argent mis de côté quand c'était cher. Ta stratégie dit de l'engager maintenant.`
+                      : zid === 'profondes'
+                        ? `Le Bitcoin est ${below} % sous sa tendance de fond : soldes profondes. Ces mois-là ont fait la performance de tous les cycles passés — ton DCA double et ta réserve entre en jeu.`
                       : zid === 'soldes'
-                        ? `Le Bitcoin est ${below} % sous sa tendance de fond : ce sont les soldes. C'est dans ces mois-là que les investisseurs patients font leur rendement — ton DCA passe à ×1,5.`
+                        ? `Le Bitcoin est ${below} % sous sa tendance de fond : ce sont les soldes. C'est dans ces mois-là que les investisseurs patients font leur rendement — ton DCA passe à ×1,5 et ta réserve commence à travailler.`
                         : zid === 'cher'
                           ? `Le marché chauffe : on lève le pied. ${eurFmt(a.toReserve)} partent dans ta réserve, ils serviront à la prochaine baisse.`
                           : zid === 'euphorie'
                             ? `Euphorie : le marché s'emballe. Pas d'achat ce mois-ci — tes ${eurFmt(v.plan.dcaBase)} vont en réserve. Tu les utiliseras quand les autres paniqueront.`
                             : 'Marché dans sa tendance. Rien à deviner : la régularité est ta meilleure arme.';
-                  const title = r.amount > 0 ? '🔥 Moment rare' : zid === 'soldes' ? '🔵 C\'est les soldes' : zid === 'cher' ? '🟡 Le marché chauffe' : zid === 'euphorie' ? '🔴 Euphorie' : '🟢 Ton DCA du mois';
+                  const title = zid === 'fond' && zr.amount > 0 ? '🟣 Fond de cycle' : r.amount > 0 ? '🔥 Moment rare' : zid === 'profondes' ? '🔵 Soldes profondes' : zid === 'soldes' ? '🔵 C\'est les soldes' : zid === 'cher' ? '🟡 Le marché chauffe' : zid === 'euphorie' ? '🔴 Euphorie' : '🟢 Ton DCA du mois';
                   const showBuy = a.buyTotal > 0 || (!a.dcaValidated && a.planned === 0);
                   return (
                     <>
@@ -2316,7 +2359,7 @@ export default function NexusUltimateCloud() {
                               ? ['⏸', 'Pause tenue', `Le marché était trop cher : tu n'as pas couru après le prix. ${eurFmt(h0.base)} sont partis en réserve, prêts pour les soldes.`]
                               : pr.dca === 0 && h0.status === 'en cours'
                                 ? ['➕', 'Achat libre noté', `${eurFmt(pr.libre)} en plus de ton plan, bien joué. Ton DCA du mois reste à valider ci-dessous.`]
-                              : hz === 'soldes'
+                              : hz === 'soldes' || hz === 'profondes' || hz === 'fond'
                                 ? ['🔵', 'Acheté en soldes', `Ton DCA renforcé est passé pendant que le Bitcoin était sous sa tendance. Les mois de soldes sont ceux qui font la performance.`]
                                 : ['✅', 'DCA consolidé', `Engagement tenu. Un mois de plus dans le plan : la régularité, c'est ce qui fait gagner le DCA sur 20 ans.`];
                         return (
@@ -2345,8 +2388,9 @@ export default function NexusUltimateCloud() {
                           <p className="text-2xl font-black italic leading-tight text-orange-50">{a.buyTotal > 0 ? `${a.dcaValidated ? 'Encore possible : achète' : 'Achète'} ${eurFmt(a.buyTotal)} de Bitcoin` : 'Pause ce mois-ci'}</p>
                           {a.buyTotal > 0 && (
                             <div className="space-y-1 text-sm font-semibold text-zinc-200">
-                              {a.dca > 0 && <p>• {eurFmt(a.dca)} — ton DCA du mois{zid === 'soldes' ? ' (×1,5, soldes)' : zid === 'cher' ? ' (réduit de moitié)' : ''}</p>}
+                              {a.dca > 0 && <p>• {eurFmt(a.dca)} — ton DCA du mois{zid === 'soldes' ? ' (×1,5, soldes)' : zid === 'profondes' || zid === 'fond' ? ' (×2)' : zid === 'cher' ? ' (réduit de moitié)' : ''}</p>}
                               {r.amount > 0 && <p>• {eurFmt(r.amount)} — {r.fromReserve ? `de ta réserve (palier${r.tiers.length > 1 ? 's' : ''} ${r.tiers.map(d => `−${Math.round(d * 100)} %`).join(' et ')})` : `en plus, de ta poche (${r.pocketMonths} mois de DCA)`}</p>}
+                              {zr.amount > 0 && <p>• {eurFmt(zr.amount)} — {zr.pct >= 1 ? 'toute ta réserve (fond de cycle)' : `${Math.round(zr.pct * 100)} % de ta réserve`}{(v.plan.reserveEurc || 0) > 0 ? " · EURC d'abord" : ''}</p>}
                             </div>
                           )}
                           <p className="text-xs font-semibold text-zinc-300 leading-relaxed">{story}</p>
@@ -2375,7 +2419,7 @@ export default function NexusUltimateCloud() {
                         <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Multiple</p><p className="font-bold text-zinc-200">{v.plan.pru > 0 ? `×${(price / v.plan.pru).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}` : '—'}</p></div>
                         <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Coffre 🔒</p><p className="font-bold text-zinc-200">{btcFmt(v.pockets.vault)}</p></div>
                         <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Active</p><p className="font-bold text-zinc-200">{btcFmt(v.pockets.active)}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Réserve</p><p className="font-bold text-zinc-200">{eurFmt(v.plan.reserve)}</p></div>
+                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Réserve</p><p className="font-bold text-zinc-200">{eurFmt(v.plan.reserve)}</p><p className="text-[11px] font-semibold text-zinc-500 leading-tight">{eurFmt(v.plan.reserveEur)} · {eurFmt(v.plan.reserveEurc)} EURC</p></div>
                       </div>
 
                       {(v.next.buy || v.next.sell) && (
@@ -3211,7 +3255,7 @@ export default function NexusUltimateCloud() {
                   const existing = btcAsset?.plan ? derivePlan(migratePlan(btcAsset.plan)) : null;
                   const qty = existing ? ordersStats(existing.orders).qty : 0;
                   const base = existing || migratePlan(newPlan({ dcaBase: 0, reserve: 0 }, 0, market));
-                  const preview = { ...derivePlan(base), reserve: toNum(form.reserve) || 0, cycle: { ...base.cycle, buyBase: null } };
+                  const preview = { ...derivePlan(base), reserve: (toNum(form.reserveEur) || 0) + (toNum(form.reserveEurc) || 0), cycle: { ...base.cycle, buyBase: null } };
                   const bDone = form.buyDone || [], sDone = form.sellDone || [];
                   const bt = market ? buyTiers(preview, market).filter(t => t.reached || bDone.includes(t.dd)) : [];
                   const st = market ? sellTiers(preview, qty, market).filter(t => t.reached || sDone.includes(t.mult)) : [];
@@ -3243,14 +3287,18 @@ export default function NexusUltimateCloud() {
                         <button type="button" onClick={() => setForm({ ...form, dcaSteps: [...(form.dcaSteps || []), { id: Date.now(), from: btcToday.slice(0, 7), amount: '' }] })} className="w-full py-3 rounded-chip border border-dashed border-orange-500/40 text-orange-400 text-[11px] font-semibold uppercase">+ J'augmente mon DCA</button>
                         <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">Chaque ligne = « à partir de ce mois, X € par mois ». Les mois passés gardent le DCA de l'époque.</p>
                       </div>
-                      {[
-                        ['reserve', 'Réserve actuelle pour les renforts (€)'],
-                      ].map(([k, lbl]) => (
-                        <div key={k} className="space-y-2">
-                          <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">{lbl}</p>
-                          <input type="text" inputMode="decimal" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-orange-500 text-white" />
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Réserve actuelle pour les renforts</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[['reserveEur', 'En € (Coinbase)'], ['reserveEurc', 'En EURC']].map(([k, lbl]) => (
+                            <div key={k} className="space-y-1">
+                              <p className="text-[11px] font-semibold text-zinc-500 pl-2">{lbl}</p>
+                              <input type="text" inputMode="decimal" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-4 py-3 font-bold outline-none focus:border-orange-500 text-white" />
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                        <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">Les euros viennent des mois en pause ou réduits, l'EURC de tes ventes. Cale ces deux montants sur ton compte Coinbase : ils font foi à partir d'aujourd'hui. Un renfort puise d'abord l'EURC, puis les euros.</p>
+                      </div>
                       {(bt.length > 0 || st.length > 0) && (
                         <div className="space-y-2">
                           <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Paliers déjà franchis</p>
@@ -3268,7 +3316,7 @@ export default function NexusUltimateCloud() {
                         </div>
                       )}
                       {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
-                      <p className="text-xs text-zinc-400 font-semibold pl-2 leading-snug">Les seuils sont fixés à l'avance et ne se modifient pas ici. Jauge = cours ÷ moyenne 200 jours : &lt; 0,8 Soldes (×1,5), jusqu'à 1,3 Normal, jusqu'à 1,8 Cher (×0,5), au-delà Euphorie (pause). Renforts à −40 / −55 / −70 % du plus haut ; profits à ×2 / ×3 / ×5 le PRU si la jauge ≥ 1,3. Coffre = la moitié de tes BTC, jamais vendue. Ton PRU vient du journal des ordres.</p>
+                      <p className="text-xs text-zinc-400 font-semibold pl-2 leading-snug">Les seuils sont fixés à l'avance et ne se modifient pas ici. Jauge = cours ÷ moyenne 300 jours : &lt; 0,6 Fond (×2 + toute la réserve), &lt; 0,7 Soldes profondes (×2 + 15 % de la réserve), &lt; 0,8 Soldes (×1,5 + 5 % de la réserve), jusqu'à 1,3 Normal, jusqu'à 1,8 Cher (×0,5), au-delà Euphorie (pause). Renforts à −40 / −55 / −70 % du plus haut ; profits à ×3 / ×5 / ×10 le PRU si la jauge ≥ 1,3, convertis en EURC. Coffre = la moitié de tes BTC, jamais vendue. Ton PRU vient du journal des ordres.</p>
                     </div>
                   );
                 })()}
@@ -3280,7 +3328,7 @@ export default function NexusUltimateCloud() {
                   const before = p ? ordersStats(p.orders) : null;
                   const r = btcOrderResult();
                   const after = r ? ordersStats(r.orders) : null;
-                  const rAfter = r ? derivePlan(r).reserve : null;
+                  const rAfter = r ? derivePlan(r) : null;
                   const head = editId ? 'Corriger un ordre'
                     : mode === 'advice' ? 'Conseil du moment'
                     : mode === 'dca' ? 'Valider un DCA'
@@ -3394,7 +3442,8 @@ export default function NexusUltimateCloud() {
                         <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-1 text-sm font-semibold text-zinc-300">
                           <p>Quantité : {btcFmt(before.qty)} → {btcFmt(after.qty)} BTC</p>
                           <p>PRU : {before.pru > 0 ? eurFmt(before.pru) : '—'} → {after.pru > 0 ? eurFmt(after.pru) : '—'}</p>
-                          <p>Réserve : {eurFmt(p.reserve)} → {eurFmt(rAfter)}</p>
+                          <p>Réserve : {eurFmt(p.reserve)} → {eurFmt(rAfter?.reserve)}</p>
+                          <p className="text-xs text-zinc-500">dont € {eurFmt(p.reserveEur)} → {eurFmt(rAfter?.reserveEur)} · EURC {eurFmt(p.reserveEurc)} → {eurFmt(rAfter?.reserveEurc)}</p>
                         </div>
                       )}
                       {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}

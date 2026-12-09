@@ -1,7 +1,7 @@
 // Fonction serverless Vercel : marché BTC-EUR pour le Plan Bitcoin.
-// Same-origin (/api/btc), sans clé. Réponse : { price, ma200, mayer, ath, athAt }.
+// Same-origin (/api/btc), sans clé. Réponse : { price, ma, mayer, ath, athAt } (ma = moyenne des MA_DAYS = 300 dernières clôtures).
 // Bougies quotidiennes Coinbase Exchange (300 max par appel) : toute l'histoire
-// BTC-EUR (depuis avril 2015) pour l'ATH, les 200 dernières pour la MM200. Le cours
+// BTC-EUR (depuis avril 2015) pour l'ATH, les 300 dernières pour la moyenne de la jauge. Le cours
 // spot Coinbase remplace la dernière clôture s'il répond. Cache CDN 6 h.
 
 import { marketFromCandles, historyFromCandles } from '../src/btcplan.js';
@@ -25,7 +25,7 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   const now = Math.floor(Date.now() / 1000);
 
-  // Fenêtres du plus récent au plus ancien ; la plus récente est indispensable (MM200).
+  // Fenêtres du plus récent au plus ancien ; la plus récente est indispensable (moyenne de la jauge).
   const windows = [];
   for (let end = now; end > START; end -= WINDOW) windows.push([Math.max(START, end - WINDOW), end]);
 
@@ -55,7 +55,7 @@ export default async function handler(req, res) {
     const p = r.ok ? Number.parseFloat((await r.json())?.data?.amount) : NaN;
     if (Number.isFinite(p)) {
       market.price = p;
-      market.mayer = market.ma200 ? p / market.ma200 : null;
+      market.mayer = market.ma ? p / market.ma : null;
     }
   } catch {
     /* repli sur la dernière clôture */

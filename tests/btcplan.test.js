@@ -4,7 +4,7 @@ import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan, keptStats, updatePlan, historyFromCandles,
   migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, orderFee,
-  currentAdvice, dcaAt, monthHistory, dcaStreak,
+  currentAdvice, dcaAt, monthHistory, dcaStreak, MA_DAYS,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -19,20 +19,21 @@ test('zoneFor : bornes des zones', () => {
   assert.equal(zoneFor(null), null);
 });
 
-test('marketFromCandles : MM200, ATH et cours le plus récent, ordre quelconque', () => {
-  const candles = Array.from({ length: 250 }, (_, i) => [i * 86400, i - 1, i + 1, i, i, 1]).reverse();
+test('marketFromCandles : moyenne 300 j, ATH et cours le plus récent, ordre quelconque', () => {
+  const candles = Array.from({ length: 350 }, (_, i) => [i * 86400, i - 1, i + 1, i, i, 1]).reverse();
   const m = marketFromCandles(candles);
-  assert.equal(m.price, 249);
-  assert.equal(m.ma200, 149.5);
-  assert.equal(m.ath, 250);
-  close(m.mayer, 249 / 149.5);
-  assert.equal(m.athAt, new Date(249 * 86400 * 1000).toISOString().slice(0, 10));
+  assert.equal(MA_DAYS, 300);
+  assert.equal(m.price, 349);
+  assert.equal(m.ma, 199.5);
+  assert.equal(m.ath, 350);
+  close(m.mayer, 349 / 199.5);
+  assert.equal(m.athAt, new Date(349 * 86400 * 1000).toISOString().slice(0, 10));
 });
 
-test('marketFromCandles : moins de 200 jours → pas de MM200 ni de jauge', () => {
-  const candles = Array.from({ length: 150 }, (_, i) => [i * 86400, i, i + 1, i, i, 1]);
+test('marketFromCandles : moins de 300 jours → pas de moyenne ni de jauge', () => {
+  const candles = Array.from({ length: 250 }, (_, i) => [i * 86400, i, i + 1, i, i, 1]);
   const m = marketFromCandles(candles);
-  assert.equal(m.ma200, null);
+  assert.equal(m.ma, null);
   assert.equal(m.mayer, null);
 });
 
@@ -69,19 +70,20 @@ test('sellTiers : rien sans PRU', () => {
   assert.deepEqual(sellTiers(mk({ pru: 0 }), 0.09, market), []);
 });
 
-test('sellTiers : ×2 atteint seulement si la jauge est ≥ 1,3', () => {
+test('sellTiers : ×3 / ×5 / ×10, ×3 atteint seulement si la jauge est ≥ 1,3', () => {
   const plan = mk({ pru: 20000 });
-  const hot = sellTiers(plan, 0.09, { ...market, mayer: 1.4 });
+  const hot = sellTiers(plan, 0.09, { ...market, price: 70000, mayer: 1.4 });
+  assert.deepEqual(hot.map(t => t.mult), [3, 5, 10]);
   assert.deepEqual(hot.map(t => t.reached), [true, false, false]);
   close(hot[0].btc, 0.015);
-  const cold = sellTiers(plan, 0.09, { ...market, mayer: 1.2 });
+  const cold = sellTiers(plan, 0.09, { ...market, price: 70000, mayer: 1.2 });
   assert.deepEqual(cold.map(t => t.reached), [false, false, false]);
 });
 
 test('nextThresholds : premier palier ni atteint ni fait', () => {
   const n = nextThresholds(mk(), 0.09, market);
   assert.equal(n.buy.dd, 0.7);
-  assert.equal(n.sell.mult, 2);
+  assert.equal(n.sell.mult, 3);
 });
 
 test('pockets : coffre = 50 % de tout ce qui a été accumulé', () => {
@@ -120,14 +122,14 @@ test('buyTiers : réserve vide → renfort conseillé de ta poche = 1 / 2 / 3 mo
 });
 
 test('historyFromCandles : clôtures quotidiennes + jauge du jour sur les N derniers jours', () => {
-  const candles = Array.from({ length: 250 }, (_, i) => [i * 86400, i, i + 1, i, i + 1, 1]).reverse();
+  const candles = Array.from({ length: 350 }, (_, i) => [i * 86400, i, i + 1, i, i + 1, 1]).reverse();
   const h = historyFromCandles(candles, 10);
   assert.equal(h.length, 10);
-  assert.equal(h[9][0], new Date(249 * 86400 * 1000).toISOString().slice(0, 10));
-  assert.equal(h[9][1], 250);
-  close(h[9][2], 250 / 150.5);
+  assert.equal(h[9][0], new Date(349 * 86400 * 1000).toISOString().slice(0, 10));
+  assert.equal(h[9][1], 350);
+  close(h[9][2], 350 / 200.5);
   const old = historyFromCandles(candles, 1000);
-  assert.equal(old.length, 250);
+  assert.equal(old.length, 350);
   assert.equal(old[0][2], null);
 });
 
@@ -171,13 +173,14 @@ test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value 
   assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0, fees: 0 });
 });
 
-test('currentAdvice : un seul conseil = DCA soldes + renforts cumulés de la réserve', () => {
+test('currentAdvice : un seul conseil = DCA soldes + renforts cumulés + 5 % du reste de la réserve', () => {
   const a = currentAdvice(p0(), ctx());
   assert.equal(a.dca, 150);
   assert.equal(a.renfort.amount, 600);
   assert.equal(a.renfort.fromReserve, true);
   assert.deepEqual(a.renfort.tiers, [0.4, 0.55]);
-  assert.equal(a.buyTotal, 750);
+  assert.deepEqual(a.zoneRes, { amount: 20, pct: 0.05 });
+  assert.equal(a.buyTotal, 770);
 });
 
 test('currentAdvice : réserve vide → renfort de poche du palier le plus profond, sans cumul', () => {
@@ -236,7 +239,9 @@ test('vente : paliers de profit en attente → part profit créditée en réserv
   const s = addOrder(b, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 1500, btc: 0.015 });
   assert.equal(s.orders[1].parts.profit, 1500);
   assert.equal(res(s), 2500);
-  assert.ok(s.cycle.sellDone.includes(2));
+  assert.ok(s.cycle.sellDone.includes(3));
+  assert.equal(derivePlan(s).reserveEurc, 1500);
+  assert.equal(derivePlan(s).reserveEur, 1000);
   close(s.cycle.sellBase, 0.045);
 });
 
@@ -313,7 +318,7 @@ test('dcaAt : DCA en vigueur un mois donné (paliers), repli sur dcaBase', () =>
 });
 
 test('saisie historique : le DCA prévu et la réserve suivent le DCA de l\'époque', () => {
-  const plan = updatePlan(migratePlan(mk()), { dcaBase: 200, reserve: 0, dcaSteps: [{ from: '2019-01', amount: 50 }, { from: '2025-01', amount: 200 }], startMonth: '2019-01' }, 0, market);
+  const plan = updatePlan(migratePlan(mk()), { dcaBase: 200, reserve: 0, dcaSteps: [{ from: '2019-01', amount: 50 }, { from: '2025-01', amount: 200 }], startMonth: '2019-01', today: '2019-01-01' }, 0, market);
   assert.equal(plan.startMonth, '2019-01');
   assert.equal(plan.dcaBase, 200);
   const c = { market, history: [['2020-03-10', 5000, 1.5]], today: '2026-12-09' };
@@ -364,4 +369,54 @@ test('dcaStreak : mois validés d\'affilée jusqu\'à ce mois (ou le précédent
   assert.equal(dcaStreak(p, c), 2);
   p = addOrder(p, c, { id: 9, date: '2026-12-05', side: 'buy', eur: 100, btc: 0.002 });
   assert.equal(dcaStreak(p, c), 3);
+});
+
+// --- Plan v4 (déc. 2026) : zones profondes, réserve engagée en %, réserve € / EURC ---
+test('zoneFor : Fond < 0,6 (×2, toute la réserve), Soldes profondes < 0,7 (×2, 15 %), Soldes < 0,8 (×1,5, 5 %)', () => {
+  assert.deepEqual([0.59, 0.6, 0.69, 0.7, 0.79].map(m => zoneFor(m).id), ['fond', 'profondes', 'profondes', 'soldes', 'soldes']);
+  assert.deepEqual(['fond', 'profondes', 'soldes'].map(id => { const z = zoneFor({ fond: 0.5, profondes: 0.65, soldes: 0.75 }[id]); return [z.mult, z.resPct]; }), [[2, 1], [2, 0.15], [1.5, 0.05]]);
+});
+
+test('soldes profondes : 15 % de la réserve une fois par mois, au DCA', () => {
+  const c = { market: { ...market, price: 100000, mayer: 0.65 }, history: [], today: '2026-12-09' };
+  const a = currentAdvice(p0(), c);
+  assert.equal(a.dca, 200);
+  assert.deepEqual(a.zoneRes, { amount: 150, pct: 0.15 });
+  const p = addOrder(p0(), c, { id: 1, date: '2026-12-09', side: 'buy', eur: 350, btc: 0.0035 });
+  assert.deepEqual(p.orders[0].parts, { dca: 200, renfort: 150, profit: 0, libre: 0 });
+  assert.equal(res(p), 850);
+  assert.equal(currentAdvice(p, c).zoneRes.amount, 0);
+});
+
+test('fond : toute la réserve conseillée, même après le DCA du mois', () => {
+  const c = { market: { ...market, price: 100000, mayer: 0.55 }, history: [], today: '2026-12-09' };
+  const p = addOrder(p0(), c, { id: 1, date: '2026-12-02', side: 'buy', eur: 200, btc: 0.002 });
+  const a = currentAdvice(p, c);
+  assert.equal(a.dca, 0);
+  assert.deepEqual(a.zoneRes, { amount: 1000, pct: 1 });
+  const q = addOrder(p, c, { id: 2, date: '2026-12-09', side: 'buy', eur: 1000, btc: 0.01 });
+  assert.deepEqual(q.orders[1].parts, { dca: 0, renfort: 1000, profit: 0, libre: 0 });
+  assert.equal(res(q), 0);
+});
+
+test('réserve € / EURC : DCA non investi en €, profits en EURC, renfort puise l\'EURC d\'abord', () => {
+  const hot = { market: { ...market, mayer: 1.4, price: 100000 }, history: [], today: '2026-12-09' };
+  let p = addOrder(p0(), hot, { id: 1, date: '2026-01-01', side: 'buy', eur: 1800, btc: 0.09 });
+  p = addOrder(p, hot, { id: 2, date: '2026-12-09', side: 'sell', eur: 1500, btc: 0.015 });
+  p = addOrder(p, hot, { id: 3, date: '2026-12-09', side: 'buy', eur: 2000, btc: 0.02, parts: { dca: 0, renfort: 2000, profit: 0, libre: 0 } });
+  const d = derivePlan(p);
+  assert.deepEqual([d.reserveEurc, d.reserveEur, d.reserve], [0, 500, 500]);
+});
+
+test('updatePlan : réserve calée à la main (€ et EURC) à une date, les ordres suivants s\'appliquent ensuite', () => {
+  const c = { market: { ...market, price: 100000, mayer: 1.4 }, history: [], today: '2026-12-09' };
+  const u = updatePlan(p0(), { dcaBase: 100, reserveEur: 300, reserveEurc: 700, today: '2026-12-01' }, 0, market);
+  assert.equal(u.reserveSets.length, 1);
+  const d = derivePlan(u);
+  assert.deepEqual([d.reserveEur, d.reserveEurc], [300, 700]);
+  const p = addOrder(u, c, { id: 1, date: '2026-12-05', side: 'buy', eur: 100, btc: 0.001, parts: { dca: 50, renfort: 50, profit: 0, libre: 0 } });
+  const e = derivePlan(p);
+  assert.deepEqual([e.reserveEur, e.reserveEurc], [350, 650]);
+  const same = updatePlan(p, { dcaBase: 100, reserveEur: 350, reserveEurc: 650, today: '2026-12-09' }, 0, market);
+  assert.equal(same.reserveSets.length, 1);
 });
