@@ -1925,30 +1925,125 @@ export default function NexusUltimateCloud() {
                 </div>
               </div>
 
-              {/* PHASE DE MARCHÉ */}
-              <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-4">
-                <div className="flex justify-between items-center">
-                  <p className="text-orange-400 text-[11px] font-semibold uppercase tracking-widest">Phase de marché</p>
-                  {v.zone && <span className={`px-3 py-1 rounded-full border text-[11px] font-semibold uppercase tracking-widest ${BTC_ZONE_STYLE[v.zone.id]}`}>{v.zone.label}</span>}
-                </div>
-                {v.market?.mayer != null ? (
-                  <div className="space-y-2">
-                    <div className="relative h-3 rounded-full overflow-hidden flex">
-                      <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8)}%` }} />
-                      <div className="h-full bg-emerald-500/70" style={{ width: `${gaugePos(1.3) - gaugePos(0.8)}%` }} />
-                      <div className="h-full bg-amber-500/70" style={{ width: `${gaugePos(1.8) - gaugePos(1.3)}%` }} />
-                      <div className="h-full bg-red-500/70 flex-1" />
+              {/* PHASE DE MARCHÉ : valeurs réelles, seuils en €, graphe cours vs moyenne 200 j, méthode */}
+              {(() => {
+                const m = v.market || {};
+                const ma = m.ma200;
+                const fmt2 = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+                const zonesEur = ma ? [
+                  { id: 'soldes', label: 'Soldes', range: `cours < ${eurFmt(ma * 0.8)}`, jauge: '< 0,8', action: 'DCA ×1,5' },
+                  { id: 'normal', label: 'Normal', range: `${eurFmt(ma * 0.8)} → ${eurFmt(ma * 1.3)}`, jauge: '0,8 → 1,3', action: 'DCA ×1' },
+                  { id: 'cher', label: 'Cher', range: `${eurFmt(ma * 1.3)} → ${eurFmt(ma * 1.8)}`, jauge: '1,3 → 1,8', action: 'DCA ×0,5' },
+                  { id: 'euphorie', label: 'Euphorie', range: `cours > ${eurFmt(ma * 1.8)}`, jauge: '≥ 1,8', action: 'pause DCA' },
+                ] : [];
+                const step2 = Math.max(1, Math.ceil(hist.length / 300));
+                const phaseRows = hist
+                  .filter((h, i) => h[2] && (i % step2 === 0 || i === hist.length - 1))
+                  .map(h => {
+                    const avg = h[1] / h[2];
+                    return { d: h[0], close: Math.round(h[1]), ma: Math.round(avg), lo: Math.round(avg * 0.8), hi: Math.round(avg * 1.3), top: Math.round(avg * 1.8), mayer: h[2] };
+                  });
+                return (
+                  <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-5">
+                    <div className="flex justify-between items-center">
+                      <p className="text-orange-400 text-[11px] font-semibold uppercase tracking-widest">Phase de marché</p>
+                      {v.zone && <span className={`px-3 py-1 rounded-full border text-[11px] font-semibold uppercase tracking-widest ${BTC_ZONE_STYLE[v.zone.id]}`}>{v.zone.label}</span>}
                     </div>
-                    <div className="relative h-4">
-                      <div className="absolute -top-1 -translate-x-1/2 flex flex-col items-center" style={{ left: `${gaugePos(v.market.mayer)}%` }}>
-                        <span className="text-zinc-100 text-xs leading-none">▲</span>
+
+                    {/* Valeurs réelles */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Cours BTC</p><p className="font-black text-zinc-100">{m.price ? eurFmt(m.price) : '—'}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Moyenne 200 jours</p><p className="font-black text-orange-300">{ma ? eurFmt(ma) : '—'}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Jauge</p><p className="font-black text-zinc-100">{m.mayer != null ? fmt2(m.mayer) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.mayer != null ? `${m.mayer < 1 ? Math.round((1 - m.mayer) * 100) + ' % sous' : Math.round((m.mayer - 1) * 100) + ' % au-dessus de'} la moyenne` : ''}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Plus haut historique</p><p className="font-black text-zinc-100">{ath ? eurFmt(ath) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.athAt ? `le ${m.athAt.split('-').reverse().join('/')}` : ''}{fall != null ? ` · ${fall} % plus bas aujourd'hui` : ''}</p></div>
+                    </div>
+
+                    {/* Jauge */}
+                    {m.mayer != null && (
+                      <div className="space-y-2">
+                        <div className="relative h-3 rounded-full overflow-hidden flex">
+                          <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8)}%` }} />
+                          <div className="h-full bg-emerald-500/70" style={{ width: `${gaugePos(1.3) - gaugePos(0.8)}%` }} />
+                          <div className="h-full bg-amber-500/70" style={{ width: `${gaugePos(1.8) - gaugePos(1.3)}%` }} />
+                          <div className="h-full bg-red-500/70 flex-1" />
+                        </div>
+                        <div className="relative h-4">
+                          <div className="absolute -top-1 -translate-x-1/2" style={{ left: `${gaugePos(m.mayer)}%` }}><span className="text-zinc-100 text-xs leading-none">▲ {fmt2(m.mayer)}</span></div>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex justify-between text-[11px] font-semibold text-zinc-500"><span>Soldes</span><span>Normal</span><span>Cher</span><span>Euphorie</span></div>
-                    <p className="text-sm font-semibold text-zinc-300">Jauge {v.market.mayer.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} (cours ÷ moyenne 200 jours){fall != null && <> · <span className="text-zinc-100">{fall} % sous le plus haut</span> ({eurFmt(ath)})</>}</p>
+                    )}
+
+                    {/* Seuils traduits en euros aujourd'hui */}
+                    {zonesEur.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Les zones, en euros aujourd'hui</p>
+                        {zonesEur.map(z => (
+                          <div key={z.id} className={`flex justify-between items-center gap-2 px-3 py-2 rounded-chip border text-xs font-semibold ${v.zone?.id === z.id ? BTC_ZONE_STYLE[z.id] : 'border-white/5 text-zinc-400'}`}>
+                            <span className="w-16 shrink-0">{z.label}</span>
+                            <span className="flex-1 text-right">{z.range}</span>
+                            <span className="w-20 shrink-0 text-right">{z.action}</span>
+                          </div>
+                        ))}
+                        {ath > 0 && <p className="text-[11px] font-semibold text-zinc-500 pt-1">Renforts : −40 % = {eurFmt(ath * 0.6)} · −55 % = {eurFmt(ath * 0.45)} · −70 % = {eurFmt(ath * 0.3)}</p>}
+                      </div>
+                    )}
+
+                    {/* Graphe : cours vs moyenne 200 j et limites des zones */}
+                    {phaseRows.length > 1 ? (
+                      <div data-no-swipe className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Le cours face à sa moyenne 200 jours</p>
+                        <div className="h-60 -ml-3 touch-none">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <ComposedChart data={phaseRows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                              <XAxis dataKey="d" tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={d => `${d.slice(5, 7)}/${d.slice(2, 4)}`} minTickGap={40} axisLine={false} tickLine={false} />
+                              <YAxis scale="log" domain={['dataMin', 'dataMax']} tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={n => `${Math.round(n / 1000)}k`} width={38} axisLine={false} tickLine={false} allowDataOverflow />
+                              <Tooltip content={({ active, payload }) => {
+                                if (!active || !payload?.length) return null;
+                                const r = payload[0].payload;
+                                const z = zoneFor(r.mayer);
+                                return (
+                                  <div className="bg-zinc-950/95 border border-white/10 rounded-chip px-3 py-2 text-xs font-semibold space-y-0.5">
+                                    <p className="text-zinc-400">{r.d.split('-').reverse().join('/')}</p>
+                                    <p className="text-zinc-100">Cours {eurFmt(r.close)}</p>
+                                    <p className="text-orange-300">Moyenne 200 j {eurFmt(r.ma)}</p>
+                                    <p className="text-zinc-300">Jauge {fmt2(r.mayer)}{z ? ` · ${z.label}` : ''}</p>
+                                  </div>
+                                );
+                              }} />
+                              <Line dataKey="top" stroke="#ef4444" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
+                              <Line dataKey="hi" stroke="#f59e0b" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
+                              <Line dataKey="lo" stroke="#06b6d4" strokeWidth={1} strokeDasharray="3 4" dot={false} isAnimationActive={false} />
+                              <Line dataKey="ma" stroke="#fb923c" strokeWidth={2} dot={false} isAnimationActive={false} />
+                              <Line dataKey="close" stroke="#e4e4e7" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                            </ComposedChart>
+                          </ResponsiveContainer>
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-zinc-400">
+                          <span><span className="text-zinc-200">━</span> cours</span>
+                          <span><span className="text-orange-400">━</span> moyenne 200 j</span>
+                          <span><span className="text-red-400">┅</span> ×1,8 Euphorie</span>
+                          <span><span className="text-amber-400">┅</span> ×1,3 Cher</span>
+                          <span><span className="text-cyan-400">┅</span> ×0,8 Soldes</span>
+                        </div>
+                        <p className="text-[11px] font-semibold text-zinc-500">Échelle logarithmique : un même écart vertical = un même pourcentage. Sous la ligne bleue = Soldes, au-dessus de la rouge = Euphorie.</p>
+                      </div>
+                    ) : <p className="text-sm text-zinc-400 font-medium">Graphe indisponible hors connexion — réessaie avec MAJ cours.</p>}
+
+                    {/* Méthode de calcul */}
+                    <details className="group bg-black/30 rounded-tile p-4">
+                      <summary className="cursor-pointer list-none flex justify-between items-center text-[11px] font-semibold uppercase tracking-widest text-orange-300">Comment on calcule <ChevronRight size={14} className="transition-transform group-open:rotate-90" /></summary>
+                      <div className="pt-3 space-y-2 text-xs font-semibold text-zinc-300 leading-relaxed">
+                        <p><b className="text-zinc-100">Les données.</b> Cours quotidiens BTC-EUR de Coinbase depuis 2015, récupérés à l'ouverture de l'app et avec « MAJ cours » (mis en cache 6 h côté serveur).</p>
+                        <p><b className="text-zinc-100">Moyenne 200 jours.</b> La moyenne des 200 derniers cours de clôture (≈ 7 mois). Elle lisse les à-coups : c'est la tendance de fond du Bitcoin.{ma ? ` Aujourd'hui : ${eurFmt(ma)}.` : ''}</p>
+                        <p><b className="text-zinc-100">La jauge</b> (appelée « Mayer Multiple ») = cours ÷ moyenne 200 jours.{m.mayer != null && m.price && ma ? ` Aujourd'hui : ${eurFmt(m.price)} ÷ ${eurFmt(ma)} = ${fmt2(m.mayer)}.` : ''} À 1, le cours est pile sur sa tendance ; à 0,72 il est 28 % en dessous ; à 2, il vaut le double.</p>
+                        <p><b className="text-zinc-100">Les zones.</b> Historiquement, les creux de cycle se sont faits sous 0,8 et les sommets entre 2,4 et 5. Comme chaque cycle monte moins haut que le précédent, on a abaissé les seuils : 0,8 / 1,3 / 1,8. Ils sont figés dans l'app pour ne pas être changés sous le coup de l'émotion.</p>
+                        <p><b className="text-zinc-100">Le plus haut historique</b> est le prix le plus élevé atteint en séance depuis 2015. Les paliers de renfort (−40 / −55 / −70 %) se mesurent depuis lui ; un nouveau record réarme les paliers.</p>
+                        <p className="text-zinc-500">Ce sont des repères tirés du passé, pas des prédictions.</p>
+                      </div>
+                    </details>
                   </div>
-                ) : <p className="text-sm text-zinc-400 font-medium">Jauge indisponible — réessaie avec MAJ cours.</p>}
-              </div>
+                );
+              })()}
 
               {/* GRAPHE : BIEN ACHETÉ / BIEN VENDU */}
               <div data-no-swipe className="bg-zinc-900/30 border border-white/5 rounded-card p-5 space-y-3">
