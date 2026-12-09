@@ -14,9 +14,11 @@ const KNOWN_SYMBOLS = {
 // d'abord le chemin le plus probable, puis l'autre en repli.
 const sectionsFor = (symbol) => (/^0P/i.test(symbol) ? ['opcvm', 'trackers'] : ['trackers', 'opcvm']);
 
-// 1re occurrence de la classe « dernier cours » = la valeur de l'instrument de la page.
-const parseLast = (html) => {
-  const m = html.match(/c-instrument--last"[^>]*data-ist-last[^>]*>([\d\s .,]+)</);
+// Cours de l'instrument de la page = celui du bloc « faceplate » (en-tête du fonds).
+// Jamais la 1re occurrence de « dernier cours » : Boursorama sert parfois un bandeau
+// d'indices (CAC 40…) avant, et l'app avait valorisé Bourso Monde à 8 391 € (déc. 2026).
+export const parseLast = (html) => {
+  const m = html.match(/c-faceplate__price[^"]*"[^>]*>\s*<span[^>]*c-instrument--last"[^>]*data-ist-last[^>]*>([\d\s .,]+)</);
   if (!m) return null;
   // Format français : espace (y compris insécable) = milliers, virgule = décimale.
   const v = Number.parseFloat(m[1].replace(/[\s ]/g, '').replace(',', '.'));
@@ -44,7 +46,7 @@ export default async function handler(req, res) {
       const vl = parseLast(await r.text());
       if (vl == null) continue;
 
-      res.setHeader('Cache-Control', 's-maxage=1800, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 's-maxage=1800, stale-while-revalidate=3600');
       return res.status(200).json({ symbol, name: KNOWN_SYMBOLS[symbol] || null, vl });
     }
     return res.status(404).json({ error: 'VL introuvable' });

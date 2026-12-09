@@ -112,7 +112,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
   - Amundi PEA Global ACWI — code `1rTGPEA`, ISIN `FR0014017NX3`, ticker `GPEA` (**tracker/ETF** coté Euronext Paris ; champ `ticker` → badge « ETF · GPEA » dans le modal).
   - (6 autres fonds Bourso existent : Europe, France, Luxe, Santé, Tech, Climat — table extensible.)
 - Les fonds Bourso sont à **VL quotidienne** (pas d'intraday) ; l'ETF a un **cours coté** (dernier cours de la séance).
-- [`api/vl.js`](api/vl.js) : récupère la valeur sur la page Boursorama côté serveur (same-origin `/api/vl?symbol=…`, **pas de CORS**, pas de clé). Deux chemins selon le support : `bourse/opcvm/cours/<code>/` (codes `0P…`) ou `bourse/trackers/cours/<code>/` (codes `1r…`) — le handler tente le plus probable puis l'autre en repli. Parse la 1re occurrence de `data-ist-last` (format FR : espace = milliers, virgule = décimale).
+- [`api/vl.js`](api/vl.js) : récupère la valeur sur la page Boursorama côté serveur (same-origin `/api/vl?symbol=…`, **pas de CORS**, pas de clé). Deux chemins selon le support : `bourse/opcvm/cours/<code>/` (codes `0P…`) ou `bourse/trackers/cours/<code>/` (codes `1r…`) — le handler tente le plus probable puis l'autre en repli. Lit le `data-ist-last` du bloc `c-faceplate__price` (en-tête du fonds), **jamais la 1re occurrence** de la page : un bandeau d'indices servi avant avait fait valoriser Bourso Monde au cours du CAC 40 (8 391 €, déc. 2026, test `tests/vl.test.js`). Format FR : espace = milliers, virgule = décimale. Cache CDN 30 min (+1 h périmé).
 - Client : `fetchVLs` appelle l'endpoint, remplit `vlMap`, et **met en cache** `lastVL` dans chaque ligne (reste lisible si la source échoue). Rafraîchi au chargement + bouton MAJ.
 
 ### Crypto (page dédiée)
@@ -170,7 +170,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 npm run dev      # dev local (Vite). NB: /api/vl n'existe QUE sur Vercel, pas en local.
 npm run build    # build prod (vite build)
 npm run lint     # eslint . (le dossier api/ est ignoré)
-npm test         # node --test tests/*.test.js (logique pure : btcplan, dcaplan, bankbalance)
+npm test         # node --test tests/*.test.js (logique pure : btcplan, dcaplan, bankbalance, lecture VL)
 ```
 
 ## Déploiement & sécurité
