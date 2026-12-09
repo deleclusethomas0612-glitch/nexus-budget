@@ -10,7 +10,7 @@ import { supabase } from './supabase';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
   zoneFor, marketOrCache, syncCycle, pockets, buyTiers, sellTiers, nextThresholds,
-  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize,
+  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
@@ -158,6 +158,7 @@ const MODAL_TITLES = {
   btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin',
 };
 // Pastille de zone du Plan Bitcoin.
+const BTC_ZONE_LABEL = { soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
 const BTC_ZONE_STYLE = {
   soldes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   normal: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
@@ -996,10 +997,14 @@ export default function NexusUltimateCloud() {
   // Avec un plan, la quantité BTC est DÉRIVÉE du journal d'ordres (plan.orders) ; `qty`
   // est gardé synchronisé pour le reste de l'app (totaux crypto / épargne).
   const btcAsset = cryptoAssets.find(a => a.sym === 'BTC') || null;
-  const btcOrdersFirst = btcAsset?.plan?.orders?.length
-    ? btcAsset.plan.orders.reduce((m, o) => (o.date < m ? o.date : m), '9999-12-31') : null;
-  const btcHistoryDays = btcOrdersFirst
-    ? Math.max(365, Math.ceil((Date.now() - new Date(btcOrdersFirst).getTime()) / 86400000) + 30) : 365;
+  // Historique de cours chargé depuis le début du DCA (ou le 1er ordre) : zone du jour
+  // pour les saisies antérieures. Plafonné à 5000 jours (limite de /api/btc).
+  const btcOrdersFirst = [
+    ...(btcAsset?.plan?.orders || []).map(o => o.date),
+    ...(btcAsset?.plan?.startMonth ? [`${btcAsset.plan.startMonth}-01`] : []),
+  ].reduce((m, d) => (d < m ? d : m), '9999-12-31');
+  const btcHistoryDays = btcOrdersFirst !== '9999-12-31'
+    ? Math.min(5000, Math.max(365, Math.ceil((Date.now() - new Date(btcOrdersFirst).getTime()) / 86400000) + 30)) : 365;
   const fetchBtcMarket = async () => {
     try {
       const r = await fetch(`/api/btc?days=${btcHistoryDays}`);
@@ -1045,12 +1050,13 @@ export default function NexusUltimateCloud() {
     const stored = derivePlan(btcAsset.plan);
     const stats = ordersStats(stored.orders || []);
     const { market, stale } = marketOrCache(btcMarket, stored);
-    if (!market) return { plan: stored, market: null, stale, stats };
+    const ctx = { market, history: btcMarket?.history || [], today: btcToday };
+    const months = monthHistory(stored, ctx), streak = dcaStreak(stored, ctx);
+    if (!market) return { plan: stored, market: null, stale, stats, months, streak };
     const plan = syncCycle(stored, market);
     const qty = stats.qty;
-    const ctx = { market, history: btcMarket?.history || [], today: btcToday };
     return {
-      plan, market, stale, qty, stats, ctx,
+      plan, market, stale, qty, stats, ctx, months, streak,
       zone: zoneFor(market.mayer), advice: currentAdvice(plan, ctx), pockets: pockets(qty, plan),
       next: nextThresholds(plan, qty, market), kept: keptStats(plan),
     };
@@ -1061,8 +1067,12 @@ export default function NexusUltimateCloud() {
 
   const openBtcPlan = () => {
     const p = btcAsset?.plan ? derivePlan(btcAsset.plan) : null;
+    const steps = p?.dcaSteps?.length ? p.dcaSteps
+      : [{ from: p?.startMonth || btcToday.slice(0, 7), amount: p?.dcaBase || '' }];
     setForm({
-      dcaBase: p ? String(p.dcaBase || '') : '', reserve: p ? String(Math.round((p.reserve ?? 0) * 100) / 100) : '',
+      startMonth: p?.startMonth || '',
+      dcaSteps: steps.map((x, i) => ({ id: i + 1, from: x.from, amount: String(x.amount ?? '') })),
+      reserve: p ? String(Math.round((p.reserve ?? 0) * 100) / 100) : '',
       buyDone: p?.cycle?.buyDone || [], sellDone: p?.cycle?.sellDone || [],
     });
     setModal({ open: true, type: 'btc_plan', data: btcAsset });
@@ -1070,8 +1080,11 @@ export default function NexusUltimateCloud() {
 
   const handleBtcPlanSave = () => {
     if (!btcAsset) return;
-    const dcaBase = toNum(form.dcaBase), reserve = Math.max(0, toNum(form.reserve) || 0);
-    if (!(dcaBase > 0)) { setForm({ ...form, err: 'Indique ton DCA de base (montant mensuel).' }); return; }
+    const reserve = Math.max(0, toNum(form.reserve) || 0);
+    const dcaSteps = (form.dcaSteps || []).map(x => ({ from: x.from, amount: toNum(x.amount) })).filter(x => /^\d{4}-\d{2}$/.test(x.from || '') && x.amount > 0);
+    if (!dcaSteps.length) { setForm({ ...form, err: 'Indique ton DCA mensuel et le mois où il commence.' }); return; }
+    const startMonth = /^\d{4}-\d{2}$/.test(form.startMonth || '') ? form.startMonth : null;
+    const dcaBase = [...dcaSteps].sort((a, b) => (a.from < b.from ? -1 : 1)).pop().amount;
     const buyDone = form.buyDone || [], sellDone = form.sellDone || [];
     const p = btcAsset.plan;
     // Jamais l'historique du graphe en base : marché « léger » seulement.
@@ -1079,11 +1092,11 @@ export default function NexusUltimateCloud() {
     const market = lite.price ? lite : null;
     if (p) {
       const qty = ordersStats(migratePlan(p).orders).qty;
-      const plan = updatePlan(p, { dcaBase, reserve, buyDone, sellDone }, qty, market);
+      const plan = updatePlan(p, { dcaBase, reserve, buyDone, sellDone, startMonth, dcaSteps }, qty, market);
       setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan, qty } : a)));
     } else {
       // Zéro strict : le journal démarre vide, la quantité BTC repart de 0.
-      const plan = migratePlan(newPlan({ dcaBase, reserve, buyDone, sellDone }, 0, market));
+      const plan = updatePlan(migratePlan(newPlan({ dcaBase, reserve, buyDone, sellDone }, 0, market)), { dcaBase, reserve, buyDone, sellDone, startMonth, dcaSteps }, 0, market);
       setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan, qty: 0 } : a)));
     }
     setModal({ open: false, type: '', data: null });
@@ -1093,7 +1106,7 @@ export default function NexusUltimateCloud() {
   // (valider un DCA, date modifiable), 'pause', 'sell' (conseil de vente), 'libre', ou
   // correction (editId). La ventilation DCA / renfort / libre est automatique et
   // modifiable (partsManual).
-  const openBtcOrder = (mode) => {
+  const openBtcOrder = (mode, month = '') => {
     const price = btcView?.market?.price || 0;
     const a = btcView?.advice;
     let side = 'buy', eur = '', btc = '';
@@ -1103,13 +1116,14 @@ export default function NexusUltimateCloud() {
     if (mode === 'sell') { side = 'sell'; btc = a?.sell.btc || 0; eur = a?.sell.eur || 0; }
     if (eur !== '' && btc === '' && price) btc = eur / price;
     const f = (v) => (v === '' ? '' : String(Number(Number(v).toFixed(8))));
-    setForm({ side, date: btcToday, eur: f(eur), btc: f(btc), partsManual: false });
+    const past = month && month !== btcToday.slice(0, 7);
+    setForm({ side, date: past ? `${month}-01` : btcToday, month, eur: past ? '' : f(eur), btc: past ? '' : f(btc), partsManual: false });
     setModal({ open: true, type: 'btc_order', data: { mode } });
   };
   const openEditOrder = (o) => {
     const ps = o.parts || {};
     setForm({
-      side: o.side, date: o.date, eur: String(o.eur), btc: String(o.btc), partsManual: true,
+      side: o.side, date: o.date, month: o.att || '', eur: String(o.eur), btc: String(o.btc), partsManual: true,
       pDca: String(ps.dca || 0), pRenfort: String(ps.renfort || 0), pProfit: String(ps.profit || 0),
     });
     setModal({ open: true, type: 'btc_order', data: { mode: 'edit', editId: o.id } });
@@ -1140,7 +1154,7 @@ export default function NexusUltimateCloud() {
     const eur = toNum(form.eur), btc = toNum(form.btc);
     if (!(eur >= 0) || !(btc >= 0)) return null;
     const plan = migratePlan(btcAsset.plan);
-    const input = { date: form.date, side: form.side, eur, btc, price: btcPriceOn(form.date), parts: btcFormParts() };
+    const input = { date: form.date, month: form.month || undefined, side: form.side, eur, btc, price: btcPriceOn(form.date), parts: btcFormParts() };
     if (editId) return updateOrder(plan, btcCtx, editId, input);
     return addOrder(plan, btcCtx, input);
   };
@@ -2120,6 +2134,74 @@ export default function NexusUltimateCloud() {
                 )}
               </div>
 
+              {/* HISTORIQUE MOIS PAR MOIS */}
+              {(() => {
+                const ms = v.months || [];
+                if (!ms.length) return null;
+                const MN = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+                const label = (m) => `${MN[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+                const ST = {
+                  tenu: ['✓ Tenu', 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'],
+                  partiel: ['Partiel', 'text-amber-300 border-amber-500/30 bg-amber-500/10'],
+                  pause: ['⏸ Pause', 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10'],
+                  manque: ['À saisir', 'text-zinc-400 border-white/10'],
+                  'en cours': ['En cours', 'text-orange-300 border-orange-500/30 bg-orange-500/10'],
+                };
+                const years = [...new Set(ms.map(m => m.month.slice(0, 4)))];
+                const kept = ms.filter(m => m.status === 'tenu' || m.status === 'pause').length;
+                const todo = ms.filter(m => m.status === 'manque').length;
+                return (
+                  <div className="space-y-3">
+                    <div className="flex justify-between items-end gap-3">
+                      <p className="text-orange-400 text-[11px] font-semibold uppercase tracking-widest">Historique du DCA</p>
+                      <p className="text-[11px] font-semibold text-zinc-400">{kept} mois tenus{v.streak > 1 ? ` · ${v.streak} d'affilée` : ''}{todo ? ` · ${todo} à saisir` : ''}</p>
+                    </div>
+                    {!v.plan.startMonth && <p className="text-xs font-semibold text-zinc-500 leading-snug">Indique le début de ton DCA dans les réglages du plan (engrenage) pour reconstituer tout ton historique.</p>}
+                    {years.map((y, yi) => {
+                      const yms = ms.filter(m => m.month.startsWith(y));
+                      const tot = yms.reduce((t, m) => t + m.buy, 0);
+                      return (
+                        <details key={y} open={yi === 0} className="bg-zinc-900/30 border border-white/5 rounded-tile">
+                          <summary className="px-4 py-3 flex justify-between items-center cursor-pointer list-none">
+                            <span className="font-black italic text-zinc-100">{y}</span>
+                            <span className="text-[11px] font-semibold text-zinc-400">{eurFmt(tot)} investis · {yms.filter(m => m.status === 'tenu' || m.status === 'pause').length}/{yms.length} tenus</span>
+                          </summary>
+                          <div className="px-3 pb-3 space-y-2">
+                            {yms.map(m => (
+                              <div key={m.month} className="bg-black/30 border border-white/5 rounded-chip p-3 space-y-2">
+                                <div className="flex justify-between items-center gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-bold text-zinc-200 capitalize">{label(m.month)}</p>
+                                    <p className="text-[11px] font-semibold text-zinc-500">DCA prévu {eurFmt(m.planned)}{m.zone ? ` · ${BTC_ZONE_LABEL[m.zone] || m.zone}` : ''}</p>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${ST[m.status][1]}`}>{ST[m.status][0]}</span>
+                                    <button aria-label={`Saisir un ordre pour ${label(m.month)}`} onClick={() => openBtcOrder(m.month === btcToday.slice(0, 7) ? 'dca' : 'libre', m.month)} className="ib text-orange-400"><Plus size={16} /></button>
+                                  </div>
+                                </div>
+                                {m.orders.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[['dca', 'DCA', 'text-orange-200 border-orange-500/30'], ['renfort', 'Renfort', 'text-amber-200 border-amber-500/30'], ['profit', 'Profit', 'text-emerald-200 border-emerald-500/30'], ['libre', 'Libre', 'text-zinc-300 border-white/15']]
+                                      .filter(([k]) => m.parts[k] > 0).map(([k, lbl, cls]) => (
+                                        <span key={k} className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${cls}`}>{lbl} {eurFmt(m.parts[k])}</span>
+                                      ))}
+                                    {m.orders.map(o => (
+                                      <button key={o.id} onClick={() => openEditOrder(o)} className="px-2.5 py-0.5 rounded-full border border-white/10 text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
+                                        <Pencil size={10} /> {o.date.slice(8)}/{o.date.slice(5, 7)} · {o.side === 'sell' ? '+' : ''}{eurFmt(o.eur)}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {/* JOURNAL */}
               <div className="space-y-3">
                 <div className="flex justify-between items-center">
@@ -2220,11 +2302,47 @@ export default function NexusUltimateCloud() {
                         {v.market.mayer != null && <span className="text-[11px] font-semibold text-zinc-400">jauge {v.market.mayer.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}</span>}
                       </div>
 
+                      {/* Mois déjà travaillé : la satisfaction du « c'est fait », montant final du mois */}
+                      {(() => {
+                        const h0 = v.months?.[0];
+                        if (!h0 || !h0.orders.length) return null;
+                        const pr = h0.parts;
+                        const hz = h0.zone || zid;
+                        const [icon, headline, text] = pr.renfort > 0
+                          ? ['🔥', 'Tu as profité de la baisse', `Tu as renforcé de ${eurFmt(pr.renfort)} pendant que le Bitcoin était ${fall} % sous son record. C'est exactement le moment que ta stratégie attendait : ces achats-là font baisser ton prix moyen pour des années.`]
+                          : h0.sell > 0
+                            ? ['💰', 'Tu as encaissé dans la hausse', `${eurFmt(h0.sell)} sécurisés pendant l'euphorie, ton coffre intact. Ces euros rechargent ta réserve pour la prochaine baisse.`]
+                            : h0.status === 'pause'
+                              ? ['⏸', 'Pause tenue', `Le marché était trop cher : tu n'as pas couru après le prix. ${eurFmt(h0.base)} sont partis en réserve, prêts pour les soldes.`]
+                              : pr.dca === 0 && h0.status === 'en cours'
+                                ? ['➕', 'Achat libre noté', `${eurFmt(pr.libre)} en plus de ton plan, bien joué. Ton DCA du mois reste à valider ci-dessous.`]
+                              : hz === 'soldes'
+                                ? ['🔵', 'Acheté en soldes', `Ton DCA renforcé est passé pendant que le Bitcoin était sous sa tendance. Les mois de soldes sont ceux qui font la performance.`]
+                                : ['✅', 'DCA consolidé', `Engagement tenu. Un mois de plus dans le plan : la régularité, c'est ce qui fait gagner le DCA sur 20 ans.`];
+                        return (
+                          <div className="rounded-tile p-5 space-y-3 border border-emerald-500/30 bg-emerald-500/10">
+                            <div className="flex items-center justify-between gap-3">
+                              <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-300">{icon} Fait ce mois-ci</p>
+                              {v.streak > 1 && <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-[11px] font-semibold text-emerald-200">{v.streak} mois d'affilée</span>}
+                            </div>
+                            <p className="text-2xl font-black italic leading-tight text-emerald-50">{headline}</p>
+                            <p className="text-lg font-black text-white">{h0.buy > 0 ? `${eurFmt(h0.buy)} investis` : 'Aucun achat'}{h0.sell > 0 ? ` · ${eurFmt(h0.sell)} encaissés` : ''}</p>
+                            <div className="flex flex-wrap gap-2">
+                              {[['dca', 'DCA', 'text-orange-200 border-orange-500/30'], ['renfort', 'Renfort', 'text-amber-200 border-amber-500/30'], ['profit', 'Profit', 'text-emerald-200 border-emerald-500/30'], ['libre', 'Libre', 'text-zinc-200 border-white/15']]
+                                .filter(([k]) => pr[k] > 0).map(([k, lbl, cls]) => (
+                                  <span key={k} className={`px-3 py-1 rounded-full border text-[11px] font-semibold ${cls}`}>{lbl} {eurFmt(pr[k])}</span>
+                                ))}
+                            </div>
+                            <p className="text-xs font-semibold text-zinc-300 leading-relaxed">{text}</p>
+                          </div>
+                        );
+                      })()}
+
                       {/* LE conseil du moment (un seul chiffre d'achat, et une vente si elle est légitime) */}
-                      {showBuy ? (
+                      {showBuy && (
                         <div className={`rounded-tile p-5 space-y-3 border ${r.amount > 0 ? 'bg-amber-500/10 border-amber-500/30' : 'bg-orange-500/10 border-orange-500/25'}`}>
                           <p className="text-[11px] font-semibold uppercase tracking-widest text-orange-300">{title}</p>
-                          <p className="text-2xl font-black italic leading-tight text-orange-50">{a.buyTotal > 0 ? `Achète ${eurFmt(a.buyTotal)} de Bitcoin` : 'Pause ce mois-ci'}</p>
+                          <p className="text-2xl font-black italic leading-tight text-orange-50">{a.buyTotal > 0 ? `${a.dcaValidated ? 'Encore possible : achète' : 'Achète'} ${eurFmt(a.buyTotal)} de Bitcoin` : 'Pause ce mois-ci'}</p>
                           {a.buyTotal > 0 && (
                             <div className="space-y-1 text-sm font-semibold text-zinc-200">
                               {a.dca > 0 && <p>• {eurFmt(a.dca)} — ton DCA du mois{zid === 'soldes' ? ' (×1,5, soldes)' : zid === 'cher' ? ' (réduit de moitié)' : ''}</p>}
@@ -2233,11 +2351,6 @@ export default function NexusUltimateCloud() {
                           )}
                           <p className="text-xs font-semibold text-zinc-300 leading-relaxed">{story}</p>
                           <button onClick={() => openBtcOrder(a.buyTotal > 0 ? 'advice' : 'pause')} className="w-full py-3.5 rounded-chip bg-orange-500 text-black text-[11px] font-black uppercase tracking-widest">{a.buyTotal > 0 ? "C'est fait : j'ai acheté" : 'Valider la pause'}</button>
-                        </div>
-                      ) : (
-                        <div className="rounded-tile p-4 border border-emerald-500/25 bg-emerald-500/10 space-y-1">
-                          <p className="text-sm font-black text-emerald-200">✓ DCA du mois validé</p>
-                          <p className="text-xs font-semibold text-zinc-300">Ton plan est tenu. Prochain rendez-vous : le mois prochain{v.next.buy ? `, ou plus tôt si le BTC passe sous ${eurFmt(v.next.buy.price)}` : ''}.</p>
                         </div>
                       )}
 
@@ -3113,8 +3226,24 @@ export default function NexusUltimateCloud() {
                           Ton Bitcoin repart de zéro : à l'enregistrement, ta quantité actuelle ({btcFmt(btcAsset.qty)} BTC) est remplacée par le journal des ordres, vide au départ. Chaque achat saisi ensuite (« C'est fait » ou + Ordre) s'y ajoute, et ton PRU est calculé tout seul.
                         </div>
                       )}
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Début de ton DCA</p>
+                        <input type="month" max={btcToday.slice(0, 7)} value={form.startMonth || ''} onChange={e => setForm({ ...form, startMonth: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-orange-500 text-white [color-scheme:dark]" />
+                        <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">L'historique mois par mois part de là : chaque mois sans ordre s'affiche « à saisir ».</p>
+                      </div>
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">DCA mensuel (et ses augmentations)</p>
+                        {(form.dcaSteps || []).map(x => (
+                          <div key={x.id} className="flex items-center gap-2">
+                            <input type="month" aria-label="À partir de" value={x.from || ''} onChange={e => setForm({ ...form, err: '', dcaSteps: form.dcaSteps.map(y => (y.id === x.id ? { ...y, from: e.target.value } : y)) })} className="flex-1 min-w-0 bg-black/40 border border-white/10 rounded-chip px-3 py-3 font-bold outline-none focus:border-orange-500 text-white [color-scheme:dark]" />
+                            <input type="text" inputMode="decimal" aria-label="Montant mensuel" placeholder="€ / mois" value={x.amount} onChange={e => setForm({ ...form, err: '', dcaSteps: form.dcaSteps.map(y => (y.id === x.id ? { ...y, amount: e.target.value } : y)) })} className="w-28 bg-black/40 border border-white/10 rounded-chip px-3 py-3 font-bold text-right outline-none focus:border-orange-500 text-white" />
+                            {form.dcaSteps.length > 1 && <button type="button" aria-label="Retirer ce palier" onClick={() => setForm({ ...form, dcaSteps: form.dcaSteps.filter(y => y.id !== x.id) })} className="ib text-zinc-500 hover:text-red-500"><X size={16} /></button>}
+                          </div>
+                        ))}
+                        <button type="button" onClick={() => setForm({ ...form, dcaSteps: [...(form.dcaSteps || []), { id: Date.now(), from: btcToday.slice(0, 7), amount: '' }] })} className="w-full py-3 rounded-chip border border-dashed border-orange-500/40 text-orange-400 text-[11px] font-semibold uppercase">+ J'augmente mon DCA</button>
+                        <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">Chaque ligne = « à partir de ce mois, X € par mois ». Les mois passés gardent le DCA de l'époque.</p>
+                      </div>
                       {[
-                        ['dcaBase', 'DCA de base (€ / mois)'],
                         ['reserve', 'Réserve actuelle pour les renforts (€)'],
                       ].map(([k, lbl]) => (
                         <div key={k} className="space-y-2">
@@ -3158,7 +3287,7 @@ export default function NexusUltimateCloud() {
                     : mode === 'pause' ? 'Pause du mois'
                     : mode === 'sell' ? 'Prise de profit' : 'Autre ordre';
                   const eurN = toNum(form.eur) || 0;
-                  const auto = p && form.date ? categorize(p, btcCtx, { date: form.date, side: form.side, eur: eurN, excludeId: editId ?? null }) : null;
+                  const auto = p && form.date ? categorize(p, btcCtx, { date: form.date, month: form.month || null, side: form.side, eur: eurN, excludeId: editId ?? null }) : null;
                   const parts = form.partsManual ? btcFormParts() : auto?.parts;
                   const isProfit = (parts?.profit || 0) > 0;
                   const active = before ? pockets(before.qty, { soldQty: before.soldQty }).active : 0;
@@ -3192,6 +3321,11 @@ export default function NexusUltimateCloud() {
                         <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Date de l'ordre</p>
                         <input type="date" max={btcToday} value={form.date || ''} onChange={e => setForm({ ...form, date: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-orange-500 text-white [color-scheme:dark]" />
                         {past && !sell && <p className="text-[11px] font-semibold text-zinc-400 pl-4 leading-snug">Ordre antérieur : il compte pour le DCA de son mois, avec la zone du marché de ce jour-là.</p>}
+                      </div>
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Compte pour le mois de</p>
+                        <input type="month" max={btcToday.slice(0, 7)} value={form.month || (form.date || '').slice(0, 7)} onChange={e => setForm({ ...form, month: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-orange-500 text-white [color-scheme:dark]" />
+                        <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">Par défaut le mois de la date. Change-le si, par exemple, ton DCA de novembre est passé le 2 décembre.</p>
                       </div>
                       {mode !== 'pause' && [
                         ['eur', sell ? '€ encaissés (frais déduits)' : '€ payés (total, frais inclus)'],

@@ -171,6 +171,16 @@ const round2 = (n) => Math.round(n * 100) / 100;
 
 const emptyParts = () => ({ dca: 0, renfort: 0, profit: 0, libre: 0 });
 
+// DCA de base en vigueur un mois donné : dernier palier `dcaSteps` commencé (le DCA
+// augmente avec les revenus), sinon le 1er palier (mois antérieurs), sinon dcaBase.
+export const dcaAt = (plan, month) => {
+  const steps = [...(plan?.dcaSteps || [])].filter(x => x?.from).sort((a, b) => (a.from < b.from ? -1 : 1));
+  if (!steps.length) return num(plan?.dcaBase);
+  const cur = steps.filter(x => x.from <= month).pop() || steps[0];
+  return num(cur.amount);
+};
+const monthOf = (o) => o.att || o.month || o.date.slice(0, 7);
+
 // Ordre v2 (kind / ref / reserveDelta) → v3.
 const normOrder = (o) => {
   if (o.parts) return o;
@@ -180,6 +190,7 @@ const normOrder = (o) => {
   return {
     id: o.id, date: o.date, side: o.side, eur: e, btc: num(o.btc), price: o.price ?? null, parts,
     month: kind === 'dca' && (e > 0 || pause) ? (o.ref || o.date.slice(0, 7)) : null,
+    att: (kind === 'dca' && o.ref) || o.date.slice(0, 7),
     planned: o.planned ?? null, zone: o.zone ?? null, dcaBase: null,
     tiers: kind === 'renfort' && o.ref != null ? [o.ref] : [],
     mults: kind === 'profit' && o.ref != null ? [o.ref] : [],
@@ -255,7 +266,7 @@ const reserveOf = (plan) => {
   for (const o of orders) {
     if (o.month && !credited.has(o.month)) {
       credited.add(o.month);
-      r += Math.max(0, num(o.dcaBase ?? plan.dcaBase) - dcaByMonth[o.month]);
+      r += Math.max(0, num(o.dcaBase ?? dcaAt(plan, o.month)) - dcaByMonth[o.month]);
     }
     r -= Math.min(Math.max(0, r), num(o.parts?.renfort));
     r += num(o.parts?.profit);
@@ -302,10 +313,10 @@ const mayerOn = (ctx, date) => {
 };
 
 // DCA prévu pour le mois d'une date (zone du jour) et déjà validé ce mois-là.
-const dcaFor = (p, ctx, date, excludeId) => {
+const dcaFor = (p, ctx, date, excludeId, att) => {
   const zone = zoneFor(mayerOn(ctx, date));
-  const planned = Math.round(num(p.dcaBase) * (zone ? zone.mult : 1));
-  const month = date.slice(0, 7);
+  const month = att || date.slice(0, 7);
+  const planned = Math.round(dcaAt(p, month) * (zone ? zone.mult : 1));
   const done = (p.orders || []).filter(o => o.month === month && o.id !== excludeId);
   const already = done.reduce((s, o) => s + num(o.parts?.dca), 0);
   return { zone, planned, month, already, validated: done.length > 0 };
@@ -323,7 +334,7 @@ export const currentAdvice = (plan, ctx) => {
   const sellBtc = sells.reduce((s, t) => s + t.btc, 0);
   return {
     zone: d.zone, planned: d.planned, dca, dcaValidated: d.validated,
-    toReserve: Math.max(0, num(p.dcaBase) - d.planned),
+    toReserve: Math.max(0, dcaAt(p, ctx.today.slice(0, 7)) - d.planned),
     renfort, buyTotal: dca + renfort.amount,
     sell: { btc: Math.min(sellBtc, qty), eur: Math.round(Math.min(sellBtc, qty) * num(ctx.market?.price)), mults: sells.map(t => t.mult) },
   };
@@ -331,7 +342,7 @@ export const currentAdvice = (plan, ctx) => {
 
 // Ventilation automatique d'un montant : DCA du mois d'abord, puis renfort (mois en
 // cours seulement), le reste en libre. Vente : profit (paliers en attente) puis libre.
-export const categorize = (plan, ctx, { date, side, eur, excludeId = null }) => {
+export const categorize = (plan, ctx, { date, side, eur, excludeId = null, month = null }) => {
   const p = syncCycle(derivePlan(migratePlan(plan)), ctx.market);
   const e = Math.max(0, num(eur));
   const parts = emptyParts();
@@ -344,7 +355,7 @@ export const categorize = (plan, ctx, { date, side, eur, excludeId = null }) => 
     if (!parts.profit) parts.libre = e;
     return { parts, tiers, mults, month: null, planned: null, zone: null };
   }
-  const d = dcaFor(p, ctx, date, excludeId);
+  const d = dcaFor(p, ctx, date, excludeId, month);
   parts.dca = Math.min(e, Math.max(0, d.planned - d.already));
   let rest = round2(e - parts.dca);
   if (rest > 0 && isCurrentMonth(ctx, date)) {
@@ -365,18 +376,19 @@ const checkParts = (side, e, parts) => {
   return ps;
 };
 
-const buildOrder = (p, ctx, { id, date, side, eur, btc, price, parts }) => {
+const buildOrder = (p, ctx, { id, date, side, eur, btc, price, parts, month: attIn }) => {
   const e = num(eur), b = num(btc);
   if (e < 0 || b < 0 || !date) return null;
   if (side === 'sell' ? b <= 0 : ((e > 0) !== (b > 0))) return null;
-  const auto = categorize(p, ctx, { date, side, eur: e, excludeId: id });
+  const att = /^\d{4}-\d{2}$/.test(attIn || '') ? attIn : date.slice(0, 7);
+  const auto = categorize(p, ctx, { date, side, eur: e, excludeId: id, month: att });
   const ps = parts ? checkParts(side, e, parts) : auto.parts;
   if (!ps) return null;
-  const month = side === 'sell' ? null : (ps.dca > 0 || e === 0 ? date.slice(0, 7) : null);
+  const month = side === 'sell' ? null : (ps.dca > 0 || e === 0 ? att : null);
   return {
     id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b,
-    price: num(price) > 0 ? num(price) : null, parts: ps, month,
-    planned: auto.planned, zone: auto.zone, dcaBase: month ? num(p.dcaBase) : null,
+    price: num(price) > 0 ? num(price) : null, parts: ps, month, att,
+    planned: auto.planned, zone: auto.zone, dcaBase: month ? dcaAt(p, att) : null,
     tiers: ps.renfort > 0 ? auto.tiers : [], mults: ps.profit > 0 ? auto.mults : [],
   };
 };
@@ -403,12 +415,12 @@ export const addOrder = (plan, ctx, input) => {
 
 // Corrige un ordre (date, montants, ventilation). Sans `parts`, la ventilation d'origine
 // est gardée si le total ne change pas, sinon recalculée. null si invalide.
-export const updateOrder = (plan, ctx, id, { date, eur, btc, price, parts }) => {
+export const updateOrder = (plan, ctx, id, { date, eur, btc, price, parts, month }) => {
   const p = derivePlan(migratePlan(plan));
   const o = p?.orders.find(x => x.id === id);
   if (!o) return null;
   const keep = !parts && Math.abs(num(eur) - num(o.eur)) < 0.005 ? o.parts : parts;
-  const next = buildOrder({ ...p, orders: p.orders.filter(x => x.id !== id) }, ctx, { id, date, side: o.side, eur, btc, price: num(price) > 0 ? price : o.price, parts: keep });
+  const next = buildOrder({ ...p, orders: p.orders.filter(x => x.id !== id) }, ctx, { id, date, side: o.side, eur, btc, price: num(price) > 0 ? price : o.price, parts: keep, month: month ?? o.att });
   if (!next) return null;
   const merged = { ...next, tiers: next.parts.renfort > 0 ? (next.tiers.length ? next.tiers : o.tiers) : [], mults: next.parts.profit > 0 ? (next.mults.length ? next.mults : o.mults) : [] };
   const orders = p.orders.map(x => (x.id === id ? merged : x));
@@ -428,14 +440,19 @@ export const removeOrder = (plan, id) => {
 
 // Réglages : DCA de base, réserve actuelle voulue (→ réserve de départ recalculée),
 // paliers cochés. Part du cycle synchronisé sur le marché actuel.
-export const updatePlan = (plan, { dcaBase, reserve, buyDone = [], sellDone = [] }, qty, market) => {
+export const updatePlan = (plan, { dcaBase, reserve, buyDone = [], sellDone = [], startMonth, dcaSteps }, qty, market) => {
   const base = syncCycle(derivePlan(migratePlan(plan)), market);
   const target = Math.max(0, num(reserve));
+  const steps = dcaSteps
+    ? dcaSteps.filter(x => /^\d{4}-\d{2}$/.test(x?.from || '') && num(x.amount) > 0).map(x => ({ from: x.from, amount: num(x.amount) })).sort((a, b) => (a.from < b.from ? -1 : 1))
+    : (base.dcaSteps || []);
+  const dca = steps.length ? steps[steps.length - 1].amount : num(dcaBase);
+  const start = startMonth === undefined ? (base.startMonth ?? null) : (/^\d{4}-\d{2}$/.test(startMonth || '') ? startMonth : null);
+  const next = { ...base, dcaBase: dca, dcaSteps: steps, startMonth: start };
   let init = num(base.reserveInit);
-  for (let i = 0; i < 4; i++) init += target - reserveOf({ ...base, dcaBase: num(dcaBase), reserveInit: init });
+  for (let i = 0; i < 4; i++) init += target - reserveOf({ ...next, reserveInit: init });
   return bare({
-    ...base,
-    dcaBase: num(dcaBase),
+    ...next,
     reserveInit: init,
     cycle: {
       ...base.cycle,
@@ -445,6 +462,46 @@ export const updatePlan = (plan, { dcaBase, reserve, buyDone = [], sellDone = []
       sellBase: sellDone.length ? (base.cycle?.sellBase ?? pockets(qty, base).active) : null,
     },
   });
+};
+
+// Mois du DCA, du plus récent au plus ancien, depuis `startMonth` (sinon le 1er ordre).
+// status : 'tenu' (DCA ≥ 90 % du prévu), 'partiel', 'pause' (validé sans achat),
+// 'manque' (rien de saisi), 'en cours' (mois actuel pas encore validé).
+const prevMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, '0')}`; };
+export const monthHistory = (plan, ctx) => {
+  const p = derivePlan(migratePlan(plan));
+  const now = ctx.today.slice(0, 7);
+  const firsts = (p.orders || []).map(monthOf).sort();
+  let start = p.startMonth || firsts[0] || now;
+  if (firsts[0] && firsts[0] < start) start = firsts[0];
+  const out = [];
+  for (let m = now; m >= start && out.length < 600; m = prevMonth(m)) {
+    const orders = (p.orders || []).filter(o => monthOf(o) === m).sort((a, b) => (a.date < b.date ? -1 : 1));
+    const parts = emptyParts();
+    orders.forEach(o => Object.keys(parts).forEach(k => { parts[k] += num(o.parts?.[k]); }));
+    const buy = orders.filter(o => o.side !== 'sell').reduce((t, o) => t + num(o.eur), 0);
+    const sell = orders.filter(o => o.side === 'sell').reduce((t, o) => t + num(o.eur), 0);
+    const val = orders.filter(o => o.month === m);
+    const base = dcaAt(p, m);
+    const planned = val.length && val[0].planned != null ? num(val[0].planned) : base;
+    const zone = val.find(o => o.zone)?.zone ?? null;
+    const status = !val.length ? (m === now ? 'en cours' : 'manque')
+      : parts.dca === 0 && buy === 0 ? 'pause'
+      : parts.dca >= planned * (1 - KEPT_TOLERANCE) ? 'tenu' : 'partiel';
+    out.push({ month: m, base, planned, zone, parts, buy, sell, orders, status });
+  }
+  return out;
+};
+
+// Nombre de mois validés d'affilée, jusqu'au mois actuel (ou au précédent s'il reste à faire).
+export const dcaStreak = (plan, ctx) => {
+  const p = derivePlan(migratePlan(plan));
+  const ok = new Set((p.orders || []).map(o => o.month).filter(Boolean));
+  let m = ctx.today.slice(0, 7);
+  if (!ok.has(m)) m = prevMonth(m);
+  let n = 0;
+  while (ok.has(m) && n < 600) { n++; m = prevMonth(m); }
+  return n;
 };
 
 // « Bien acheté / bien vendu » : prix moyen payé vs moyenne des clôtures entre le 1er

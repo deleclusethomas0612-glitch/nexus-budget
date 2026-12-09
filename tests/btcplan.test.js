@@ -4,7 +4,7 @@ import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan, keptStats, updatePlan, historyFromCandles,
   migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, orderFee,
-  currentAdvice,
+  currentAdvice, dcaAt, monthHistory, dcaStreak,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -299,4 +299,69 @@ test('frais par déduction : achat = € payés − BTC × cours ; vente = BTC �
   close(ordersStats(p.orders).fees, 1.5);
   const u = updateOrder(p, ctx(), 1, { date: '2026-01-02', eur: 102, btc: 0.002, price: 50000 });
   close(ordersStats(u.orders).fees, 2);
+});
+
+// --- Historique du DCA : début, paliers de DCA, rattachement au mois, mois par mois ---
+test('dcaAt : DCA en vigueur un mois donné (paliers), repli sur dcaBase', () => {
+  const p = { dcaBase: 300, dcaSteps: [{ from: '2018-01', amount: 100 }, { from: '2022-06', amount: 200 }, { from: '2026-01', amount: 300 }] };
+  assert.equal(dcaAt(p, '2017-12'), 100);
+  assert.equal(dcaAt(p, '2018-01'), 100);
+  assert.equal(dcaAt(p, '2022-05'), 100);
+  assert.equal(dcaAt(p, '2022-06'), 200);
+  assert.equal(dcaAt(p, '2026-12'), 300);
+  assert.equal(dcaAt({ dcaBase: 80 }, '2020-01'), 80);
+});
+
+test('saisie historique : le DCA prévu et la réserve suivent le DCA de l\'époque', () => {
+  const plan = updatePlan(migratePlan(mk()), { dcaBase: 200, reserve: 0, dcaSteps: [{ from: '2019-01', amount: 50 }, { from: '2025-01', amount: 200 }], startMonth: '2019-01' }, 0, market);
+  assert.equal(plan.startMonth, '2019-01');
+  assert.equal(plan.dcaBase, 200);
+  const c = { market, history: [['2020-03-10', 5000, 1.5]], today: '2026-12-09' };
+  const p = addOrder(plan, c, { id: 1, date: '2020-03-10', side: 'buy', eur: 25, btc: 0.005 });
+  assert.equal(p.orders[0].planned, 25);
+  assert.deepEqual(p.orders[0].parts, { dca: 25, renfort: 0, profit: 0, libre: 0 });
+  assert.equal(derivePlan(p).reserve, 25);
+});
+
+test('rattachement : un ordre peut compter pour un autre mois (DCA de novembre payé le 2 décembre)', () => {
+  const c = { market: { ...market, mayer: 1 }, history: [], today: '2026-12-09' };
+  const p = addOrder(migratePlan(mk()), c, { id: 1, date: '2026-12-02', month: '2026-11', side: 'buy', eur: 100, btc: 0.002 });
+  assert.equal(p.orders[0].month, '2026-11');
+  assert.equal(p.orders[0].att, '2026-11');
+  const a = currentAdvice(p, c);
+  assert.equal(a.dcaValidated, false);
+  assert.equal(a.dca, 100);
+  const l = addOrder(p, c, { id: 2, date: '2026-12-03', month: '2026-10', side: 'buy', eur: 0, btc: 0, parts: { dca: 0, renfort: 0, profit: 0, libre: 0 } });
+  assert.equal(l.orders[1].att, '2026-10');
+});
+
+test('monthHistory : du début du DCA à aujourd\'hui, statut et montants par catégorie', () => {
+  const c = { market: { ...market, mayer: 1, price: 100000 }, history: [], today: '2026-12-09' };
+  let p = updatePlan(migratePlan(mk()), { dcaBase: 100, reserve: 1000, startMonth: '2026-08' }, 0, c.market);
+  p = addOrder(p, c, { id: 1, date: '2026-08-05', side: 'buy', eur: 100, btc: 0.002 });
+  p = addOrder(p, c, { id: 2, date: '2026-09-05', side: 'buy', eur: 40, btc: 0.001 });
+  p = addOrder(p, c, { id: 3, date: '2026-12-05', side: 'buy', eur: 150, btc: 0.003 });
+  const h = monthHistory(p, c);
+  assert.deepEqual(h.map(m => m.month), ['2026-12', '2026-11', '2026-10', '2026-09', '2026-08']);
+  assert.deepEqual(h.map(m => m.status), ['tenu', 'manque', 'manque', 'partiel', 'tenu']);
+  assert.deepEqual(h[0].parts, { dca: 100, renfort: 0, profit: 0, libre: 50 });
+  assert.equal(h[0].buy, 150);
+  assert.equal(h[0].orders.length, 1);
+  assert.equal(h[1].base, 100);
+});
+
+test('monthHistory : mois en cours non validé = « en cours » ; sans début, part du 1er ordre', () => {
+  const c = { market: { ...market, mayer: 1 }, history: [], today: '2026-12-09' };
+  const p = addOrder(migratePlan(mk()), c, { id: 1, date: '2026-11-05', side: 'buy', eur: 0, btc: 0 });
+  const h = monthHistory(p, c);
+  assert.deepEqual(h.map(m => [m.month, m.status]), [['2026-12', 'en cours'], ['2026-11', 'pause']]);
+});
+
+test('dcaStreak : mois validés d\'affilée jusqu\'à ce mois (ou le précédent si pas encore fait)', () => {
+  const c = { market: { ...market, mayer: 1 }, history: [], today: '2026-12-09' };
+  let p = migratePlan(mk());
+  for (const [i, d] of ['2026-08-05', '2026-10-05', '2026-11-05'].entries()) p = addOrder(p, c, { id: i + 1, date: d, side: 'buy', eur: 100, btc: 0.002 });
+  assert.equal(dcaStreak(p, c), 2);
+  p = addOrder(p, c, { id: 9, date: '2026-12-05', side: 'buy', eur: 100, btc: 0.002 });
+  assert.equal(dcaStreak(p, c), 3);
 });
