@@ -597,3 +597,36 @@ export const keptStats = (plan) => {
     : Math.abs(num(m.eur) - num(m.planned)) <= KEPT_TOLERANCE * num(m.planned))).length;
   return { kept, total: months.length };
 };
+
+// --- Invitation « si tu peux » quand une forte baisse dure (déc. 2026) ---
+// Hors règles figées : n'entre pas dans `currentAdvice` (le chiffre du plan ne bouge pas).
+// Jauge en zone Soldes ou plus bas depuis au moins DIP_MIN_DAYS jours → proposer, une
+// fois par mois, d'acheter en plus de sa poche : 1 DCA de base en Soldes, 2 en Soldes
+// profondes / Fond. Fait dès que les achats « libres » du mois atteignent le montant.
+export const DIP_BONUS = { soldes: 1, profondes: 2, fond: 2 };
+export const DIP_MIN_DAYS = 30;
+const SOLDES_MAX = ZONES.find(z => z.id === 'soldes').max;
+
+export const dipBonus = (plan, ctx) => {
+  const zone = zoneFor(ctx?.market?.mayer);
+  const mult = DIP_BONUS[zone?.id];
+  const today = ctx?.today;
+  const hist = ctx?.history || [];
+  if (!mult || !today || !hist.length) return null;
+  let since = null;
+  for (let i = hist.length - 1; i >= 0; i--) {
+    const g = hist[i][2];
+    if (g == null || !(g < SOLDES_MAX)) break;
+    since = hist[i][0];
+  }
+  if (!since) return null;
+  const days = Math.round((Date.parse(today) - Date.parse(since)) / 86400000);
+  if (days < DIP_MIN_DAYS) return null;
+  const month = today.slice(0, 7);
+  const p = migratePlan(plan);
+  const amount = Math.round(dcaAt(p, month) * mult);
+  if (!(amount > 0)) return null;
+  const libre = round2((p.orders || []).filter(o => o.side !== 'sell' && (o.att || o.date?.slice(0, 7)) === month)
+    .reduce((s, o) => s + num(o.parts?.libre), 0));
+  return { amount, zone: zone.id, since, days, libre, done: libre >= amount - 0.005 };
+};

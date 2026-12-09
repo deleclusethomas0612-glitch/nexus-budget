@@ -4,7 +4,7 @@ import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan, keptStats, updatePlan, historyFromCandles,
   migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, orderFee,
-  currentAdvice, dcaAt, monthHistory, dcaStreak, MA_DAYS,
+  currentAdvice, dcaAt, monthHistory, dcaStreak, MA_DAYS, dipBonus,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -482,4 +482,41 @@ test("buyTiers : un renfort d'un cycle précédent (avant le plus haut) ne compt
     { id: 1, date: '2022-11-20', side: 'buy', eur: 60, btc: 0.004, parts: { dca: 0, renfort: 60, profit: 0, libre: 0 }, tiers: [0.4, 0.55, 0.7] },
   ] };
   assert.deepEqual(buyTiers(derivePlan(p), m).map(t => t.done), [false, false, false]);
+});
+
+// --- Invitation « si tu peux » quand une forte baisse dure (déc. 2026) ---
+const dipCtx = (mayer, daysIn, over = {}) => {
+  const history = [];
+  for (let i = 120; i >= 0; i--) {
+    const d = new Date(Date.UTC(2026, 11, 9) - i * 86400000).toISOString().slice(0, 10);
+    history.push([d, 50000, i <= daysIn ? mayer : 0.95]);
+  }
+  return { today: '2026-12-09', market: { price: 46530, mayer, ath: 107497, athAt: '2025-10-06' }, history, ...over };
+};
+const dipPlan = () => migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, null));
+
+test('dipBonus : Soldes depuis plus de 30 jours → +1 DCA de base ; Soldes profondes / Fond → +2', () => {
+  const b = dipBonus(dipPlan(), dipCtx(0.75, 45));
+  assert.equal(b.amount, 30);
+  assert.equal(b.zone, 'soldes');
+  assert.equal(b.days, 45);
+  assert.equal(b.done, false);
+  assert.equal(dipBonus(dipPlan(), dipCtx(0.65, 45)).amount, 60);
+  assert.equal(dipBonus(dipPlan(), dipCtx(0.5, 45)).amount, 60);
+});
+
+test('dipBonus : rien hors Soldes, ni si la baisse dure depuis moins de 30 jours, ni sans historique', () => {
+  assert.equal(dipBonus(dipPlan(), dipCtx(0.9, 60)), null);
+  assert.equal(dipBonus(dipPlan(), dipCtx(0.75, 20)), null);
+  assert.equal(dipBonus(dipPlan(), dipCtx(0.75, 45, { history: [] })), null);
+});
+
+test('dipBonus : fait dès que les achats « en plus » du mois atteignent le montant', () => {
+  const c = dipCtx(0.75, 45);
+  let p = addOrder(dipPlan(), c, { date: '2026-12-05', side: 'buy', eur: 45, btc: 0.001 });
+  assert.equal(dipBonus(p, c).done, false);
+  p = addOrder(p, c, { date: '2026-12-08', side: 'buy', eur: 30, btc: 0.0006, parts: { dca: 0, renfort: 0, libre: 30 } });
+  const b = dipBonus(p, c);
+  assert.equal(b.done, true);
+  assert.equal(b.libre, 30);
 });

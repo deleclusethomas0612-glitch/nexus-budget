@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FUND_ID, EXEC_DAY, CRASH_TIERS, newDcaPlan, dcaAt, execOn, autoOrders, dcaStats, syncCycle, pendingTier,
-  addDcaOrder, updateDcaOrder, removeDcaOrder, unskipMonth, skipTier, dcaMonths, dcaStreak, withHolding, projectDca, cagr,
+  addDcaOrder, updateDcaOrder, removeDcaOrder, unskipMonth, skipTier, dcaMonths, dcaStreak, withHolding, projectDca, cagr, dipBonus,
 } from '../src/dcaplan.js';
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
@@ -164,4 +164,35 @@ test('projectDca : versements en fin de mois, intérêts composés mensuels, une
 test('cagr : rendement annuel moyen entre deux dates', () => {
   close(cagr([['2010-01-01', 100], ['2020-01-01', 200]]), 2 ** (1 / 10) - 1, 1e-3);
   assert.equal(cagr([]), null);
+});
+
+// --- Invitation « si tu peux » quand un vrai krach dure (déc. 2026) ---
+const idxHist = (dd, daysIn) => {
+  const h = [];
+  for (let i = 120; i >= 0; i--) {
+    const d = new Date(Date.UTC(2026, 11, 9) - i * 86400000).toISOString().slice(0, 10);
+    h.push([d, 500, i <= daysIn ? dd : 0.05]);
+  }
+  return h;
+};
+const dipPlan = () => newDcaPlan({ startMonth: '2026-09', amount: 50 });
+const krach = (dd, daysIn) => ({ price: 500, ath: 700, drawdown: dd, history: idxHist(dd, daysIn) });
+
+test('dipBonus DCA Bourse : −30 % ou plus depuis plus de 30 jours → +2 mois de DCA', () => {
+  const b = dipBonus(dipPlan(), krach(0.33, 40), '2026-12-09');
+  assert.equal(b.amount, 100);
+  assert.equal(b.days, 40);
+  assert.equal(b.done, false);
+});
+
+test('dipBonus DCA Bourse : rien sous −30 % (renforts ponctuels seulement), ni si le krach dure moins de 30 jours', () => {
+  assert.equal(dipBonus(dipPlan(), krach(0.12, 90), '2026-12-09'), null);
+  assert.equal(dipBonus(dipPlan(), krach(0.25, 90), '2026-12-09'), null);
+  assert.equal(dipBonus(dipPlan(), krach(0.33, 20), '2026-12-09'), null);
+  assert.equal(dipBonus(dipPlan(), { ...krach(0.33, 40), history: [] }, '2026-12-09'), null);
+});
+
+test('dipBonus DCA Bourse : fait dès que les achats libres du mois atteignent le montant', () => {
+  const p = { ...dipPlan(), orders: [{ id: 1, date: '2026-12-05', eur: 100, shares: 0.8, price: 125, fee: null, parts: { dca: 0, renfort: 0, libre: 100 }, month: '2026-12' }] };
+  assert.equal(dipBonus(p, krach(0.33, 40), '2026-12-09').done, true);
 });

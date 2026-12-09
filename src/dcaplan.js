@@ -230,3 +230,33 @@ export const cagr = (history) => {
   if (!(p0 > 0) || !(yrs > 0)) return null;
   return (p1 / p0) ** (1 / yrs) - 1;
 };
+
+// --- Invitation « si tu peux » quand un vrai krach dure (déc. 2026) ---
+// Hors règles figées (les paliers −10 / −20 / −30 % restent des renforts ponctuels).
+// Seulement sur un krach majeur (seuil choisi par Thomas le 9/12/2026) : indice à −30 % ou
+// plus de son plus haut depuis au moins DIP_MIN_DAYS jours → proposer, une fois par mois,
+// 2 mois de DCA en plus. Fait dès que les achats libres du mois atteignent le montant.
+// À −10 / −20 % : renforts ponctuels seulement, pas d'invitation mensuelle.
+export const DIP_TIERS = [{ dd: 0.3, months: 2 }];
+export const DIP_MIN_DAYS = 30;
+
+export const dipBonus = (plan, index, today) => {
+  const dd = num(index?.drawdown);
+  const tier = DIP_TIERS.find(t => dd >= t.dd);
+  const hist = index?.history || [];
+  if (!tier || !today || !hist.length) return null;
+  const floor = DIP_TIERS[DIP_TIERS.length - 1].dd;
+  let since = null;
+  for (let i = hist.length - 1; i >= 0; i--) {
+    if (!(num(hist[i][2]) >= floor)) break;
+    since = hist[i][0];
+  }
+  if (!since) return null;
+  const days = Math.round((Date.parse(today) - Date.parse(since)) / 86400000);
+  if (days < DIP_MIN_DAYS) return null;
+  const month = today.slice(0, 7);
+  const amount = round2(tier.months * dcaAt(plan, month));
+  if (!(amount > 0)) return null;
+  const libre = round2((plan?.orders || []).filter(o => (o.date || '').slice(0, 7) === month).reduce((s, o) => s + num(o.parts?.libre), 0));
+  return { amount, months: tier.months, dd, since, days, libre, done: libre >= amount - 0.005 };
+};

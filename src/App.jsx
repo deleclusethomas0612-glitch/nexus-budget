@@ -11,7 +11,7 @@ import * as AV from './assurancevie';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
   zoneFor, marketOrCache, syncCycle, pockets, sellTiers, nextThresholds,
-  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
+  newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak, dipBonus,
 } from './btcplan';
 import * as DP from './dcaplan.js';
 import { bankBalance, isBank, nextTransfer, receivedDate } from './bankbalance.js';
@@ -1107,7 +1107,7 @@ export default function NexusUltimateCloud() {
     return {
       plan, market, stale, qty, stats, ctx, months, streak,
       zone: zoneFor(market.mayer), advice: currentAdvice(plan, ctx), pockets: pockets(qty, plan),
-      next: nextThresholds(plan, qty, market), kept: keptStats(plan),
+      next: nextThresholds(plan, qty, market), kept: keptStats(plan), dip: dipBonus(plan, ctx),
     };
   }, [btcAsset, btcMarket, btcToday]);
   const btcCtx = btcView?.ctx || { market: null, history: btcMarket?.history || [], today: btcToday };
@@ -1164,6 +1164,7 @@ export default function NexusUltimateCloud() {
     let side = 'buy', eur = '', btc = '';
     if (mode === 'advice') eur = a?.buyTotal || 0;
     if (mode === 'dca') eur = a ? (a.dca || a.planned) : '';
+    if (mode === 'bonus') eur = btcView?.dip ? Math.max(0, btcView.dip.amount - btcView.dip.libre) : '';
     if (mode === 'pause') { eur = 0; btc = 0; }
     if (mode === 'sell') { side = 'sell'; btc = a?.sell.btc || 0; eur = a?.sell.eur || 0; }
     if (eur !== '' && btc === '' && price) btc = eur / price;
@@ -1524,6 +1525,7 @@ export default function NexusUltimateCloud() {
       plan, index, stats, vl, months, streak: DP.dcaStreak(months),
       pending: index ? DP.pendingTier(plan, index, btcToday.slice(0, 7)) : null,
       stale: !stockMarket && !!plan.market,
+      dip: DP.dipBonus(plan, stockMarket?.index, btcToday),
     };
   }, [dcaPlan, stockMarket, vlMap, peaAccount, btcToday]);
   const dcaCtx = { index: dcaView?.index || null, today: btcToday };
@@ -1555,7 +1557,8 @@ export default function NexusUltimateCloud() {
 
   // Ordre manuel (renfort, achat libre, ordre ancien) ou correction d'un ordre (editId).
   const openDcaOrder = (mode, month = '') => {
-    const amount = mode === 'renfort' ? dcaView?.pending?.amount || '' : '';
+    const amount = mode === 'renfort' ? dcaView?.pending?.amount || ''
+      : mode === 'bonus' && dcaView?.dip ? Math.max(0, dcaView.dip.amount - dcaView.dip.libre) : '';
     const date = month && month !== btcToday.slice(0, 7) ? `${month}-${String(DP.EXEC_DAY).padStart(2, '0')}` : btcToday;
     const vl = fundVlOn(date);
     setForm({ date, month, eur: amount ? String(amount) : '', shares: amount && vl ? String(Math.round(amount / vl * 10000) / 10000) : '', fee: '', partsManual: false });
@@ -2544,6 +2547,20 @@ export default function NexusUltimateCloud() {
                   <p className="text-sm font-semibold text-zinc-400">Marché à −{pct(dd)} % de son plus haut : rien à faire, ton DCA tourne tout seul.</p>
                 ) : null}
 
+                {/* Invitation « si tu peux » : krach majeur (−30 %) qui dure, hors règles figées, sans renfort en attente */}
+                {v.dip && !pend && (
+                  v.dip.done ? (
+                    <p className="text-sm font-semibold text-cyan-200">Achat en plus fait ce mois-ci : {eurFmt(v.dip.libre)}. Bravo.</p>
+                  ) : (
+                    <div className="rounded-tile p-5 space-y-3 border border-cyan-500/30 bg-cyan-500/10">
+                      <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-300">Si tu peux · le krach dure</p>
+                      <p className="text-2xl font-black italic leading-tight text-cyan-50">Ajoute {eurFmt(v.dip.amount - v.dip.libre)} en plus</p>
+                      <p className="text-xs font-semibold text-zinc-300 leading-relaxed">Le MSCI World est à −{pct(v.dip.dd, 0)} % de son plus haut depuis plus de {v.dip.days} jours. Tes renforts sont faits ; si ton budget le permet, {v.dip.months} mois de DCA de ta poche en plus, sur Bourso Monde, profite de ces prix tant qu'ils durent. Facultatif, en dehors de tes règles.</p>
+                      <button onClick={() => openDcaOrder('bonus')} className="w-full py-3.5 rounded-chip bg-cyan-500 text-black text-[11px] font-black uppercase tracking-widest">C'est fait : j'ai ajouté</button>
+                    </div>
+                  )
+                )}
+
                 <button onClick={() => openDcaOrder('libre')} className="w-full py-3 rounded-chip border border-white/10 text-[11px] font-semibold uppercase text-zinc-300 hover:bg-white/5">+ Ordre (renfort, achat en plus, ordre ancien)</button>
                 {v.stale && v.plan.market?.at && <p className="text-[11px] font-semibold text-zinc-500">Données du {new Date(v.plan.market.at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}</p>}
               </div>
@@ -3349,6 +3366,20 @@ export default function NexusUltimateCloud() {
                           <p className="text-xs font-semibold text-zinc-300 leading-relaxed">Le BTC vaut ×{Math.max(...a.sell.mults)} ton prix moyen ({eurFmt(v.plan.pru)}) et la jauge est en zone {v.zone?.label || '—'}. Ta stratégie encaisse une partie de la part active — ton coffre ne bouge pas — et ces euros rechargent ta réserve pour le prochain creux.</p>
                           <button onClick={() => openBtcOrder('sell')} className="w-full py-3.5 rounded-chip bg-emerald-500 text-black text-[11px] font-black uppercase tracking-widest">C'est fait : j'ai vendu</button>
                         </div>
+                      )}
+
+                      {/* Invitation « si tu peux » : forte baisse qui dure, hors règles figées, une fois le conseil du mois fait */}
+                      {v.dip && a.dcaValidated && a.buyTotal === 0 && (
+                        v.dip.done ? (
+                          <p className="text-sm font-semibold text-cyan-200">Bonus de soldes fait ce mois-ci : {eurFmt(v.dip.libre)} en plus. Bravo.</p>
+                        ) : (
+                          <div className="rounded-tile p-5 space-y-3 border border-cyan-500/30 bg-cyan-500/10">
+                            <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-300">Si tu peux · la baisse dure</p>
+                            <p className="text-2xl font-black italic leading-tight text-cyan-50">Ajoute {eurFmt(v.dip.amount - v.dip.libre)} en plus</p>
+                            <p className="text-xs font-semibold text-zinc-300 leading-relaxed">Le Bitcoin est en zone {BTC_ZONE_LABEL[v.dip.zone]} depuis {v.dip.days} jours. Ton plan du mois est fait ; si ton budget le permet, {v.dip.zone === 'soldes' ? 'un DCA de base' : 'deux DCA de base'} de ta poche en plus profite de ces prix tant qu'ils durent. Facultatif, en dehors de tes règles.</p>
+                            <button onClick={() => openBtcOrder('bonus')} className="w-full py-3.5 rounded-chip bg-cyan-500 text-black text-[11px] font-black uppercase tracking-widest">C'est fait : j'ai ajouté</button>
+                          </div>
+                        )
                       )}
 
                       <div className="grid grid-cols-2 gap-2">
