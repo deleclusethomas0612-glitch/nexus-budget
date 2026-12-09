@@ -1603,6 +1603,8 @@ export default function NexusUltimateCloud() {
   // --- ASSURANCE VIE : sous-page d'Épargne. Règles dans src/assurancevie.js, journal rangé
   // dans la ligne « Assurance vie » (clé `av`) ; dès la 1re opération, son solde = le journal.
   const [savingsView, setSavingsView] = useState('list'); // 'list' | 'av', non persisté
+  const [avSimAmount, setAvSimAmount] = useState('');     // simulateur de retrait : jamais enregistré
+  const [avSimCouple, setAvSimCouple] = useState(false);  // abattement couple marié / pacsé
   const avAccount = savingsAccounts.find(a => a.av) || savingsAccounts.find(a => isMoneyAccount(a) && !a.isPortfolio && /assurance.?vie/i.test(a.name || '')) || null;
   const avView = useMemo(() => (avAccount?.av ? { av: avAccount.av, stats: AV.avStats(avAccount.av, btcToday) } : null), [avAccount, btcToday]);
   const avSupports = [...new Set([AV.EURO_FUND, ...Object.keys(avView?.stats.bySupport || {})])];
@@ -2139,6 +2141,52 @@ export default function NexusUltimateCloud() {
                     : 'Après 8 ans, les gains retirés profitent d\'un abattement annuel de 4 600 € (9 200 € pour un couple marié ou pacsé). Les versements gardent la date du contrat.'}</p>
                 </div>
               )}
+
+              {/* SIMULER UN RETRAIT (rien d'enregistré) */}
+              {s.total > 0 && (() => {
+                const typed = toNum(avSimAmount);
+                const sim = AV.rachatSim(av, { amount: typed, date: btcToday, couple: avSimCouple });
+                const row = (l, v, c = 'text-zinc-100', hint = '') => (
+                  <div className="flex justify-between gap-3 text-sm font-semibold">
+                    <span className="text-zinc-400">{l}{hint && <span className="block text-[11px] text-zinc-500">{hint}</span>}</span>
+                    <span className={`shrink-0 ${c}`}>{v}</span>
+                  </div>
+                );
+                return (
+                  <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-4">
+                    <p className="text-[11px] font-semibold uppercase tracking-widest text-cyan-400">Simuler un retrait</p>
+                    <input type="text" inputMode="decimal" aria-label="Montant à retirer" placeholder={`Montant, jusqu'à ${eurFmt(s.total)}`} value={avSimAmount} onChange={e => setAvSimAmount(e.target.value)} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-cyan-500 text-white" />
+                    {s.eightDone && (
+                      <button type="button" onClick={() => setAvSimCouple(c => !c)} aria-pressed={avSimCouple} className={`w-full py-3 rounded-chip text-[11px] font-semibold uppercase border ${avSimCouple ? 'bg-cyan-500 border-cyan-500 text-black' : 'border-zinc-800 text-zinc-400'}`}>
+                        {avSimCouple ? 'Couple marié ou pacsé : abattement 9 200 €' : 'Seul : abattement 4 600 € (toucher si marié ou pacsé)'}
+                      </button>
+                    )}
+                    {typed > 0 && !sim && <p className="text-sm font-bold text-red-400">C'est plus que la valeur du contrat ({eurFmt(s.total)}).</p>}
+                    {sim && (
+                      <div className="space-y-3">
+                        {row('Part de tes versements', eur2(sim.capital), 'text-zinc-100', 'Rendue sans impôt')}
+                        {row('Part de gains', eur2(sim.gains), 'text-emerald-300', 'Seule partie imposable')}
+                        {row('Frais BoursoBank', '0 €', 'text-zinc-100', 'Aucun frais de rachat')}
+                        {row('Prélèvements sociaux', 'Déjà payés', 'text-zinc-100', '17,2 % pris chaque année sur les intérêts du fonds euros')}
+                        {row('Impôt sur le revenu', `−${eur2(sim.tax)}`, sim.tax > 0 ? 'text-red-300' : 'text-zinc-100', sim.eight ? `Après 8 ans : abattement ${avSimCouple ? '9 200' : '4 600'} €, puis 7,5 %` : 'Avant 8 ans : 12,8 % des gains')}
+                        <div className="border-t border-white/10 pt-3 flex justify-between items-baseline gap-3">
+                          <span className="text-[11px] font-semibold uppercase text-cyan-400">Il te reste</span>
+                          <span className="text-2xl font-black italic text-cyan-100">{eur2(sim.net)}</span>
+                        </div>
+                        <p className="text-xs text-zinc-400 font-semibold leading-snug">{sim.gains <= 0
+                          ? 'Pas de gain dans ce retrait : rien à payer.'
+                          : sim.refund > 0.005
+                            ? `Au retrait, BoursoBank retient d'office ${eur2(sim.withheld)} (7,5 % des gains, sans abattement) : tu reçois ${eur2(sim.amount - sim.withheld)}, et les impôts te rendent ${eur2(sim.refund)} l'année suivante avec ta déclaration.`
+                            : sim.eight
+                              ? `Au retrait, BoursoBank retient ${eur2(sim.withheld)} ; le solde éventuel se règle avec ta déclaration.`
+                              : `Au retrait, BoursoBank retient ces ${eur2(sim.withheld)} : c'est l'impôt définitif (sauf si tu choisis le barème à la déclaration, utile si ta tranche est à 0 ou 11 %).`}</p>
+                        {sim.pre2017 && <p className="text-xs font-semibold text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-tile p-3 leading-snug">Contrat ouvert avant le 27/09/2017 : les gains des versements antérieurs suivent d'autres taux, non simulés ici.</p>}
+                        <p className="text-[11px] text-zinc-500 font-semibold leading-snug">Retrait simulé aujourd'hui. L'abattement est annuel et commun à tous tes contrats ; le seuil de 150 000 € est calculé sur ce contrat seul.</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* SUPPORTS */}
               {supports.length > 0 && (

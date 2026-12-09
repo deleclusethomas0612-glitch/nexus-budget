@@ -77,13 +77,25 @@ export const removeOp = (av, id) => {
 
 const addYears = (d, n) => `${Number(d.slice(0, 4)) + n}${d.slice(4)}`;
 
+// Valeur et versements restants (« primes », base fiscale) après le journal : un rachat
+// ne retire des primes que sa part de capital, R × primes / valeur (le reste = gains).
+const primesOf = (ops) => {
+  let value = 0, primes = 0;
+  for (const o of chrono(ops)) {
+    if (o.type === 'versement') { value += o.amount; primes += o.amount; }
+    else if (o.type === 'interets') value += o.amount;
+    else if (o.type === 'rachat') { primes -= value > 0 ? (o.amount * primes) / value : 0; value -= o.amount; }
+  }
+  return { value: round2(value), primes: round2(Math.max(0, primes)) };
+};
+
 export const avStats = (av, today) => {
   const ops = av?.ops || [];
   const by = balances(ops) || {};
   const bySupport = Object.fromEntries(Object.entries(by).filter(([, x]) => Math.abs(x) > 0.005));
   const sum = (t) => round2(ops.filter(o => o.type === t).reduce((s, o) => s + o.amount, 0));
   const total = round2(Object.values(bySupport).reduce((s, x) => s + x, 0));
-  const invested = round2(sum('versement') - sum('rachat'));
+  const invested = primesOf(ops).primes;
   const interest = sum('interets');
   const yearMap = {};
   ops.filter(o => o.type === 'interets').forEach(o => {
@@ -100,3 +112,38 @@ export const avStats = (av, today) => {
 
 // Ligne Épargne à jour : journal rangé dans `av`, solde = total dès la 1re opération.
 export const withAv = (acc, av) => ({ ...acc, av, ...((av.ops || []).length ? { balance: avStats(av, '').total } : {}) });
+
+// --- Simulation d'un retrait (rachat partiel), sans rien enregistrer ---
+// Frais BoursoBank Vie : aucun frais de rachat ; frais de gestion (0,75 %/an sur le fonds
+// euros) déjà déduits du rendement net saisi. Prélèvements sociaux 17,2 % déjà prélevés
+// chaque année sur les intérêts du fonds euros (et non relevés à 18,6 % par la LFSS 2026).
+// Impôt (versements depuis le 27/09/2017), sur la part de gains du retrait :
+//   avant 8 ans : 12,8 % (PFU) ;
+//   après 8 ans : abattement annuel 4 600 € (9 200 € couple marié / pacsé), puis 7,5 %
+//   — 12,8 % sur la fraction des versements au-delà de 150 000 €.
+// Retenue à la source par l'assureur : 12,8 % / 7,5 % des gains, sans abattement ;
+// la différence est régularisée l'année suivante avec la déclaration de revenus.
+export const TAX = { pfu: 0.128, reduced: 0.075, allowance: 4600, allowanceCouple: 9200, primesCap: 150000, ps: 0.172 };
+export const REGIME_2017 = '2017-09-27';
+
+export const rachatSim = (av, { amount, date, couple = false }) => {
+  const R = round2(num(amount));
+  const { value, primes } = primesOf((av?.ops || []).filter(o => o.date <= date));
+  if (!(R > 0) || R > value + 0.005) return null;
+  const gains = value > primes ? round2((R * (value - primes)) / value) : 0;
+  const eight = !!av?.openedOn && date >= addYears(av.openedOn, 8);
+  let tax, withheld;
+  if (!eight) {
+    tax = round2(gains * TAX.pfu);
+    withheld = tax;
+  } else {
+    const taxable = Math.max(0, gains - (couple ? TAX.allowanceCouple : TAX.allowance));
+    const reducedShare = primes > TAX.primesCap ? TAX.primesCap / primes : 1;
+    tax = round2(taxable * (reducedShare * TAX.reduced + (1 - reducedShare) * TAX.pfu));
+    withheld = round2(gains * TAX.reduced);
+  }
+  return {
+    amount: R, capital: round2(R - gains), gains, eight, couple, tax, withheld, refund: round2(withheld - tax),
+    fees: 0, ps: 0, net: round2(R - tax), pre2017: !!av?.openedOn && av.openedOn < REGIME_2017,
+  };
+};
