@@ -175,7 +175,7 @@ test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value 
   assert.equal(s.proceeds, 6000);
   close(s.realized, 1500);
   close(s.soldQty, 0.1);
-  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0 });
+  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0 });
 });
 
 test('addOrder dca en zone Cher : non-investi en réserve, mois pointé avec sa zone', () => {
@@ -240,4 +240,27 @@ test("verdict : prix moyen vs moyenne des cours entre 1er et dernier achat (vent
   const v2 = verdict([...buys, { id: 3, date: '2026-01-04', side: 'sell', eur: 400, btc: 1 }], h);
   close(v2.sellGap, 400 / 250 - 1);
   assert.deepEqual(verdict([], h), { buyGap: null, sellGap: null });
+});
+
+test("solde chronologique : refus si la quantité passe sous 0 à une date intermédiaire", () => {
+  let p = addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 5000, btc: 0.1, kind: 'libre' });
+  p = addOrder(p, market, { id: 2, date: '2026-02-01', side: 'sell', eur: 3000, btc: 0.05, kind: 'libre' });
+  p = addOrder(p, market, { id: 3, date: '2026-03-01', side: 'buy', eur: 5000, btc: 0.1, kind: 'libre' });
+  assert.equal(removeOrder(p, 1), null);
+  assert.equal(updateOrder(p, 1, { date: '2026-04-01', eur: 5000, btc: 0.1 }), null);
+  assert.equal(addOrder(p, market, { id: 4, date: '2025-12-01', side: 'sell', eur: 100, btc: 0.01, kind: 'libre' }), null);
+  assert.ok(ordersStats(p.orders).minQty >= 0);
+});
+
+test('saisies incohérentes : achat payé sans BTC ou vente sans BTC refusés ; pause et palier noté à 0 acceptés', () => {
+  assert.equal(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0, kind: 'libre' }), null);
+  assert.equal(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'sell', eur: 100, btc: 0, kind: 'libre' }), null);
+  assert.ok(addOrder(p0(), market, { id: 1, date: '2026-01-01', side: 'buy', eur: 0, btc: 0, kind: 'renfort', ref: 0.4 }));
+  assert.ok(addOrder(p0(), null, { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0.002, kind: 'libre' }));
+});
+
+test('migratePlan : garde une copie des chiffres v1 (pru, soldQty, months)', () => {
+  const m = migratePlan({ ...mk(), soldQty: 0.01 });
+  assert.equal(m.v1.pru, 48200);
+  assert.equal(m.v1.soldQty, 0.01);
 });

@@ -186,8 +186,9 @@ const EPS = 1e-12;
 // Plan v1 (champs stockés) → journal vide. Même référence si déjà migré.
 export const migratePlan = (plan) => {
   if (!plan || Array.isArray(plan.orders)) return plan;
-  const { pru: _pru, soldQty: _sq, months: _m, ...rest } = plan;
-  return { ...rest, orders: [] };
+  const { pru, soldQty, months, ...rest } = plan;
+  // Copie des chiffres v1 (non affichée) : rien n'est perdu au passage au journal.
+  return { ...rest, orders: [], v1: { pru: pru ?? null, soldQty: soldQty ?? null, months: months ?? null } };
 };
 
 // Retire les champs dérivés avant stockage (seulement pour un plan à journal).
@@ -202,7 +203,7 @@ const chrono = (orders) => [...(orders || [])].sort((a, b) => (a.date < b.date ?
 // Quantité, PRU (coût moyen pondéré ; une vente retire btc × PRU du coût), investi,
 // encaissé, plus-value réalisée, BTC vendus.
 export const ordersStats = (orders) => {
-  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0;
+  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0;
   for (const o of chrono(orders)) {
     const e = num(o.eur), b = num(o.btc);
     if (o.side === 'sell') {
@@ -217,9 +218,11 @@ export const ordersStats = (orders) => {
       invested += e;
       qty += b;
     }
+    if (qty < minQty) minQty = qty;
   }
   if (Math.abs(qty) < EPS) qty = 0;
-  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty };
+  // minQty : plus bas solde au fil des dates (< 0 = une vente précède les achats).
+  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty };
 };
 
 // Plan enrichi des champs dérivés (pru, soldQty, months) attendus par les règles.
@@ -248,9 +251,10 @@ const reserveDeltaFor = (reserve, dcaBase, kind, eur) => {
 export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre', ref = null }) => {
   const e = num(eur), b = num(btc);
   if (e < 0 || b < 0 || !date) return null;
+  // Achat payé sans BTC reçu, ou vente sans BTC : incohérent (gonflerait le PRU / le réalisé).
+  if (side === 'sell' ? b <= 0 : (e > 0 && b <= 0)) return null;
   const p = syncCycle(derivePlan(migratePlan(plan)), market);
   const stats = ordersStats(p.orders);
-  if (side === 'sell' && b > stats.qty + EPS) return null;
   const reserve = Math.max(0, num(p.reserve));
   const delta = reserveDeltaFor(reserve, p.dcaBase, kind, e);
   const order = { id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b, kind, ref, reserveDelta: delta };
@@ -262,7 +266,9 @@ export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre
   let cycle = p.cycle || {};
   if (kind === 'renfort') cycle = { ...cycle, buyBase: cycle.buyBase ?? reserve, buyDone: addOnce(cycle.buyDone, ref) };
   if (kind === 'profit') cycle = { ...cycle, sellBase: cycle.sellBase ?? pockets(stats.qty, { soldQty: stats.soldQty }).active, sellDone: addOnce(cycle.sellDone, ref) };
-  return bare({ ...p, reserve: Math.max(0, reserve + delta), orders: [...p.orders, order], cycle });
+  const orders = [...p.orders, order];
+  if (ordersStats(orders).minQty < -EPS) return null;
+  return bare({ ...p, reserve: Math.max(0, reserve + delta), orders, cycle });
 };
 
 // Corrige date / € / BTC d'un ordre (type et contexte inchangés). null si invalide.
@@ -271,21 +277,22 @@ export const updateOrder = (plan, id, { date, eur, btc }) => {
   const o = p?.orders.find(x => x.id === id);
   const e = num(eur), b = num(btc);
   if (!o || e < 0 || b < 0 || !date) return null;
+  if (o.side === 'sell' ? b <= 0 : (e > 0 && b <= 0)) return null;
   const reserve0 = Math.max(0, num(p.reserve) - num(o.reserveDelta));
   const delta = reserveDeltaFor(reserve0, p.dcaBase, o.kind, e);
   const orders = p.orders.map(x => (x.id === id ? { ...x, date, eur: e, btc: b, reserveDelta: delta } : x));
-  if (ordersStats(orders).qty < -EPS) return null;
+  if (ordersStats(orders).minQty < -EPS) return null;
   return { ...p, orders, reserve: Math.max(0, reserve0 + delta) };
 };
 
 // Supprime un ordre et annule son effet sur la réserve. null si la quantité deviendrait
-// négative. Les paliers restent marqués (on les décoche dans les Réglages).
+// négative à une date quelconque. Les paliers restent marqués (on les décoche dans les Réglages).
 export const removeOrder = (plan, id) => {
   const p = migratePlan(plan);
   const o = p?.orders.find(x => x.id === id);
   if (!o) return null;
   const orders = p.orders.filter(x => x.id !== id);
-  if (ordersStats(orders).qty < -EPS) return null;
+  if (ordersStats(orders).minQty < -EPS) return null;
   return { ...p, orders, reserve: Math.max(0, num(p.reserve) - num(o.reserveDelta)) };
 };
 

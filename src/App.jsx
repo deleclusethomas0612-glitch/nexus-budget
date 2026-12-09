@@ -1029,7 +1029,11 @@ export default function NexusUltimateCloud() {
   useEffect(() => {
     if (loading || !session || loadedFor !== session.user.id) return;
     if (btcAsset?.plan && !Array.isArray(btcAsset.plan.orders)) {
-      setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan: migratePlan(a.plan), qty: 0 } : a)));
+      setSavingsAccounts(prev => prev.map(a => {
+        if (a.id !== btcAsset.id) return a;
+        const m = migratePlan(a.plan);
+        return { ...a, plan: { ...m, v1: { ...m.v1, qty: a.qty } }, qty: 0 };
+      }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, loadedFor, btcAsset?.plan]);
@@ -1069,7 +1073,9 @@ export default function NexusUltimateCloud() {
     if (!(dcaBase > 0)) { setForm({ ...form, err: 'Indique ton DCA de base (montant mensuel).' }); return; }
     const buyDone = form.buyDone || [], sellDone = form.sellDone || [];
     const p = btcAsset.plan;
-    const market = btcMarket || p?.market || null;
+    // Jamais l'historique du graphe en base : marché « léger » seulement.
+    const { history: _h, ...lite } = btcMarket || p?.market || {};
+    const market = lite.price ? lite : null;
     if (p) {
       const qty = ordersStats(migratePlan(p).orders).qty;
       const plan = updatePlan(migratePlan(p), { dcaBase, reserve, buyDone, sellDone }, qty, market);
@@ -1106,14 +1112,14 @@ export default function NexusUltimateCloud() {
     if (!(eur >= 0) || !(btc >= 0)) return null;
     const plan = migratePlan(btcAsset.plan);
     if (editId) return updateOrder(plan, editId, { date: form.date, eur, btc });
-    const market = btcView?.market;
-    if (!market) return null;
+    const market = btcView?.market || null;
+    if (!market && kind !== 'libre') return null;
     return addOrder(plan, market, { date: form.date, side: form.side, eur, btc, kind, ref });
   };
 
   const handleBtcOrderSave = () => {
     const plan = btcOrderResult();
-    if (!plan) { setForm({ ...form, err: form.side === 'sell' ? 'Vérifie les montants : une vente ne peut pas dépasser les BTC détenus.' : 'Vérifie la date et les montants.' }); return; }
+    if (!plan) { setForm({ ...form, err: form.side === 'sell' ? 'Vérifie les montants : une vente doit porter sur des BTC détenus à sa date.' : 'Vérifie la date et les montants (un achat payé doit avoir des BTC reçus).' }); return; }
     const qty = ordersStats(plan.orders).qty;
     setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan, qty } : a)));
     setModal({ open: false, type: '', data: null });
@@ -1863,6 +1869,7 @@ export default function NexusUltimateCloud() {
           const v = btcView;
           const s = v.stats;
           const price = v.market?.price || 0;
+          const priced = price > 0;
           const reserve = Math.max(0, Number(v.plan.reserve) || 0);
           const value = s.qty * price;
           const gain = value + s.proceeds - s.invested;
@@ -1904,13 +1911,13 @@ export default function NexusUltimateCloud() {
                 <div className="relative z-10 space-y-4">
                   <div>
                     <p className="text-orange-400 text-[11px] font-semibold uppercase tracking-widest mb-1">Capital Bitcoin</p>
-                    <h2 className="text-5xl font-black tracking-tighter italic text-orange-100"><Swap v={Math.round(value + reserve)}>{eurFmt(value + reserve)}</Swap></h2>
-                    <p className="text-xs font-semibold text-orange-200/70 mt-1">BTC {eurFmt(value)} + réserve {eurFmt(reserve)}</p>
+                    <h2 className="text-5xl font-black tracking-tighter italic text-orange-100"><Swap v={Math.round(value + reserve)}>{priced ? eurFmt(value + reserve) : '—'}</Swap></h2>
+                    <p className="text-xs font-semibold text-orange-200/70 mt-1">{priced ? `BTC ${eurFmt(value)} + réserve ${eurFmt(reserve)}` : 'Cours indisponible — réessaie avec MAJ cours'}</p>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Investi</p><p className="font-bold text-zinc-100">{eurFmt(s.invested)}</p></div>
-                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Gain / perte</p><p className={`font-black ${gainCls}`}>{sign(gain)}{eurFmt(Math.abs(gain))}{pct != null && ` · ${sign(gain)}${Math.abs(pct * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`}</p></div>
-                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Latent</p><p className="font-bold text-zinc-200">{sign(latent)}{eurFmt(Math.abs(latent))}</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Gain / perte</p><p className={`font-black ${gainCls}`}>{!priced ? '—' : <>{sign(gain)}{eurFmt(Math.abs(gain))}{pct != null && ` · ${sign(gain)}${Math.abs(pct * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`}</>}</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Latent</p><p className="font-bold text-zinc-200">{priced ? `${sign(latent)}${eurFmt(Math.abs(latent))}` : '—'}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Réalisé</p><p className="font-bold text-zinc-200">{sign(s.realized)}{eurFmt(Math.abs(s.realized))}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Détenu</p><p className="font-bold text-zinc-200">{btcFmt(s.qty)} BTC</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">PRU</p><p className="font-bold text-zinc-200">{s.pru > 0 ? eurFmt(s.pru) : '—'}</p></div>
@@ -1966,7 +1973,7 @@ export default function NexusUltimateCloud() {
                               </div>
                             );
                           }} />
-                          {s.pru > 0 && <ReferenceLine y={Math.round(s.pru)} stroke="#fb923c" strokeDasharray="5 4" label={{ value: 'PRU', position: 'insideTopLeft', fill: '#fb923c', fontSize: 11 }} />}
+                          {s.pru > 0 && <ReferenceLine y={Math.round(s.pru)} ifOverflow="extendDomain" stroke="#fb923c" strokeDasharray="5 4" label={{ value: 'PRU', position: 'insideTopLeft', fill: '#fb923c', fontSize: 11 }} />}
                           <Line type="monotone" dataKey="close" stroke="#e4e4e7" strokeWidth={1.5} dot={false} isAnimationActive={false} />
                           <Line dataKey="buy" stroke="none" dot={{ r: 4, fill: '#22c55e', stroke: '#052e16', strokeWidth: 1 }} activeDot={false} isAnimationActive={false} connectNulls={false} />
                           <Line dataKey="sell" stroke="none" dot={{ r: 4, fill: '#ef4444', stroke: '#450a0a', strokeWidth: 1 }} activeDot={false} isAnimationActive={false} connectNulls={false} />
@@ -1998,13 +2005,13 @@ export default function NexusUltimateCloud() {
                 {orders.length === 0 ? (
                   <p className="text-center text-sm text-zinc-500 font-medium leading-relaxed py-6 px-6">Ton premier achat apparaîtra ici. Touche + Ordre, ou Fait sur la carte du plan.</p>
                 ) : orders.map(o => {
-                  const pause = o.kind === 'dca' && !(Number(o.btc) > 0);
+                  const pause = !(Number(o.btc) > 0);
                   const canDelete = !!removeOrder(migratePlan(btcAsset.plan), o.id);
                   return (
                     <div key={o.id} className="bg-zinc-900/30 border border-white/5 p-4 rounded-tile flex justify-between items-center gap-3">
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-zinc-200">
-                          <span className={o.side === 'sell' ? 'text-red-300' : 'text-emerald-300'}>{pause ? 'Pause' : o.side === 'sell' ? 'Vente' : 'Achat'}</span>
+                          <span className={o.side === 'sell' ? 'text-red-300' : 'text-emerald-300'}>{pause ? (o.kind === 'dca' ? 'Pause' : 'Palier noté') : o.side === 'sell' ? 'Vente' : 'Achat'}</span>
                           <span className="text-zinc-500"> · {KIND[o.kind] || 'Libre'}{o.kind === 'renfort' ? ` −${Math.round(o.ref * 100)} %` : o.kind === 'profit' ? ` ×${o.ref}` : ''}</span>
                         </p>
                         <p className="text-[11px] font-mono text-zinc-500">{o.date.split('-').reverse().join('/')}{!pause && ` · ${btcFmt(o.btc)} BTC · ${eurFmt(o.eur / o.btc)}/BTC`}</p>
