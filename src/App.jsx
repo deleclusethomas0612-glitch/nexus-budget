@@ -1965,8 +1965,8 @@ export default function NexusUltimateCloud() {
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Gain / perte</p><p className={`font-black ${gainCls}`}>{!priced ? '—' : <>{sign(gain)}{eurFmt(Math.abs(gain))}{pct != null && ` · ${sign(gain)}${Math.abs(pct * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`}</>}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Latent</p><p className="font-bold text-zinc-200">{priced ? `${sign(latent)}${eurFmt(Math.abs(latent))}` : '—'}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Réalisé</p><p className="font-bold text-zinc-200">{sign(s.realized)}{eurFmt(Math.abs(s.realized))}</p></div>
-                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Détenu</p><p className="font-bold text-zinc-200">{btcFmt(s.qty)} BTC</p></div>
-                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">PRU</p><p className="font-bold text-zinc-200">{s.pru > 0 ? eurFmt(s.pru) : '—'}</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Détenu</p><p className="font-bold text-zinc-200">{btcFmt(s.qty)} BTC</p>{v.pockets && s.qty > 0 && <p className="text-[11px] font-semibold text-zinc-400">coffre {btcFmt(v.pockets.vault)} · active {btcFmt(v.pockets.active)}</p>}</div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">PRU</p><p className="font-bold text-zinc-200">{s.pru > 0 ? eurFmt(s.pru) : '—'}</p>{s.pru > 0 && priced && <p className="text-[11px] font-semibold text-zinc-400">le cours vaut ×{(price / s.pru).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}</p>}</div>
                     <div className="col-span-2"><p className="text-[11px] font-semibold uppercase text-zinc-400">Frais Coinbase payés</p><p className="font-bold text-zinc-200">{s.fees.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €{(s.invested + s.proceeds) > 0 && <span className="text-zinc-400 font-semibold"> · {(s.fees / (s.invested + s.proceeds) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des montants échangés</span>}</p></div>
                   </div>
                 </div>
@@ -2000,27 +2000,27 @@ export default function NexusUltimateCloud() {
                     </div>
 
                     {/* Valeurs réelles */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Cours BTC</p><p className="font-black text-zinc-100">{m.price ? eurFmt(m.price) : '—'}</p></div>
-                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Moyenne 300 jours</p><p className="font-black text-orange-300">{ma ? eurFmt(ma) : '—'}</p></div>
-                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Jauge</p><p className="font-black text-zinc-100">{m.mayer != null ? fmt2(m.mayer) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.mayer != null ? `${m.mayer < 1 ? Math.round((1 - m.mayer) * 100) + ' % sous' : Math.round((m.mayer - 1) * 100) + ' % au-dessus de'} la moyenne` : ''}</p></div>
-                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Plus haut historique</p><p className="font-black text-zinc-100">{ath ? eurFmt(ath) : '—'}</p><p className="text-[11px] font-semibold text-zinc-500">{m.athAt ? `le ${m.athAt.split('-').reverse().join('/')}` : ''}{fall != null ? ` · ${fall} % plus bas aujourd'hui` : ''}</p></div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Cours</p><p className="text-sm font-black text-zinc-100">{m.price ? eurFmt(m.price) : '—'}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Moy. 300 j</p><p className="text-sm font-black text-orange-300">{ma ? eurFmt(ma) : '—'}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Record</p><p className="text-sm font-black text-zinc-100">{ath ? eurFmt(ath) : '—'}</p>{fall != null && <p className="text-[11px] font-semibold text-zinc-500">−{fall} % · {m.athAt ? m.athAt.slice(5, 7) + '/' + m.athAt.slice(2, 4) : ''}</p>}</div>
                     </div>
 
-                    {/* Jauge */}
+                    {/* Jauge : un seul endroit pour la valeur du jour */}
                     {m.mayer != null && (
                       <div className="space-y-2">
-                        <div className="relative h-3 rounded-full overflow-hidden flex">
-                          <div className="h-full bg-violet-500/70" style={{ width: `${gaugePos(0.6)}%` }} />
-                          <div className="h-full bg-blue-500/70" style={{ width: `${gaugePos(0.7) - gaugePos(0.6)}%` }} />
-                          <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8) - gaugePos(0.7)}%` }} />
-                          <div className="h-full bg-emerald-500/70" style={{ width: `${gaugePos(1.3) - gaugePos(0.8)}%` }} />
-                          <div className="h-full bg-amber-500/70" style={{ width: `${gaugePos(1.8) - gaugePos(1.3)}%` }} />
-                          <div className="h-full bg-red-500/70 flex-1" />
+                        <div className="relative">
+                          <div className="h-3 rounded-full overflow-hidden flex">
+                            <div className="h-full bg-violet-500/70" style={{ width: `${gaugePos(0.6)}%` }} />
+                            <div className="h-full bg-blue-500/70" style={{ width: `${gaugePos(0.7) - gaugePos(0.6)}%` }} />
+                            <div className="h-full bg-cyan-500/70" style={{ width: `${gaugePos(0.8) - gaugePos(0.7)}%` }} />
+                            <div className="h-full bg-emerald-500/70" style={{ width: `${gaugePos(1.3) - gaugePos(0.8)}%` }} />
+                            <div className="h-full bg-amber-500/70" style={{ width: `${gaugePos(1.8) - gaugePos(1.3)}%` }} />
+                            <div className="h-full bg-red-500/70 flex-1" />
+                          </div>
+                          <div className="absolute -top-1 -bottom-1 w-1 -translate-x-1/2 rounded-full bg-zinc-50 shadow-[0_1px_4px_rgba(0,0,0,0.5)]" style={{ left: `${gaugePos(m.mayer)}%` }} />
                         </div>
-                        <div className="relative h-4">
-                          <div className="absolute -top-1 -translate-x-1/2" style={{ left: `${gaugePos(m.mayer)}%` }}><span className="text-zinc-100 text-xs leading-none">▲ {fmt2(m.mayer)}</span></div>
-                        </div>
+                        <p className="text-sm font-bold text-zinc-100">Jauge {fmt2(m.mayer)} <span className="text-xs font-semibold text-zinc-400">· {m.mayer < 1 ? `${Math.round((1 - m.mayer) * 100)} % sous` : `${Math.round((m.mayer - 1) * 100)} % au-dessus de`} la moyenne 300 j</span></p>
                       </div>
                     )}
 
@@ -2035,7 +2035,14 @@ export default function NexusUltimateCloud() {
                             <span className="w-28 shrink-0 text-right">{z.action}</span>
                           </div>
                         ))}
-                        {ath > 0 && <p className="text-[11px] font-semibold text-zinc-500 pt-1">Renforts : −40 % = {eurFmt(ath * 0.6)} · −55 % = {eurFmt(ath * 0.45)} · −70 % = {eurFmt(ath * 0.3)}</p>}
+                      </div>
+                    )}
+
+                    {(v.next?.buy || v.next?.sell) && price > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Prochains seuils</p>
+                        {v.next.buy && <p className="text-sm font-semibold text-zinc-300">Renfort −{Math.round(v.next.buy.dd * 100)} % à {eurFmt(v.next.buy.price)} <span className="text-zinc-500">({Math.round((v.next.buy.price / price - 1) * 100)} %)</span></p>}
+                        {v.next.sell && <p className="text-sm font-semibold text-zinc-300">Profit ×{v.next.sell.mult} PRU à {eurFmt(v.next.sell.price)} <span className="text-zinc-500">({v.next.sell.price >= price ? '+' : ''}{Math.round((v.next.sell.price / price - 1) * 100)} %{v.next.sell.price < price ? ', attend jauge ≥ 1,3' : ''})</span></p>}
                       </div>
                     )}
 
@@ -2334,7 +2341,7 @@ export default function NexusUltimateCloud() {
                           : zid === 'euphorie'
                             ? `Euphorie : le marché s'emballe. Pas d'achat ce mois-ci — tes ${eurFmt(v.plan.dcaBase)} vont en réserve. Tu les utiliseras quand les autres paniqueront.`
                             : 'Marché dans sa tendance. Rien à deviner : la régularité est ta meilleure arme.';
-                  const title = zid === 'fond' && zr.amount > 0 ? '🟣 Fond de cycle' : r.amount > 0 ? '🔥 Moment rare' : zid === 'profondes' ? '🔵 Soldes profondes' : zid === 'soldes' ? '🔵 C\'est les soldes' : zid === 'cher' ? '🟡 Le marché chauffe' : zid === 'euphorie' ? '🔴 Euphorie' : '🟢 Ton DCA du mois';
+                  const title = zid === 'fond' && zr.amount > 0 ? 'Fond de cycle' : r.amount > 0 ? 'Moment rare' : zid === 'profondes' ? 'Soldes profondes' : zid === 'soldes' ? 'C\'est les soldes' : zid === 'cher' ? 'Le marché chauffe' : zid === 'euphorie' ? 'Euphorie' : 'Ton DCA du mois';
                   const showBuy = a.buyTotal > 0 || (!a.dcaValidated && a.planned === 0);
                   return (
                     <>
@@ -2351,21 +2358,21 @@ export default function NexusUltimateCloud() {
                         if (!h0 || !h0.orders.length) return null;
                         const pr = h0.parts;
                         const hz = h0.zone || zid;
-                        const [icon, headline, text] = pr.renfort > 0
-                          ? ['🔥', 'Tu as profité de la baisse', `Tu as renforcé de ${eurFmt(pr.renfort)} pendant que le Bitcoin était ${fall} % sous son record. C'est exactement le moment que ta stratégie attendait : ces achats-là font baisser ton prix moyen pour des années.`]
+                        const [headline, text] = pr.renfort > 0
+                          ? ['Tu as profité de la baisse', `Tu as renforcé de ${eurFmt(pr.renfort)} pendant que le Bitcoin était ${fall} % sous son record. C'est exactement le moment que ta stratégie attendait : ces achats-là font baisser ton prix moyen pour des années.`]
                           : h0.sell > 0
-                            ? ['💰', 'Tu as encaissé dans la hausse', `${eurFmt(h0.sell)} sécurisés pendant l'euphorie, ton coffre intact. Ces euros rechargent ta réserve pour la prochaine baisse.`]
+                            ? ['Tu as encaissé dans la hausse', `${eurFmt(h0.sell)} sécurisés pendant l'euphorie, ton coffre intact. Ces euros rechargent ta réserve pour la prochaine baisse.`]
                             : h0.status === 'pause'
-                              ? ['⏸', 'Pause tenue', `Le marché était trop cher : tu n'as pas couru après le prix. ${eurFmt(h0.base)} sont partis en réserve, prêts pour les soldes.`]
+                              ? ['Pause tenue', `Le marché était trop cher : tu n'as pas couru après le prix. ${eurFmt(h0.base)} sont partis en réserve, prêts pour les soldes.`]
                               : pr.dca === 0 && h0.status === 'en cours'
-                                ? ['➕', 'Achat libre noté', `${eurFmt(pr.libre)} en plus de ton plan, bien joué. Ton DCA du mois reste à valider ci-dessous.`]
+                                ? ['Achat libre noté', `${eurFmt(pr.libre)} en plus de ton plan, bien joué. Ton DCA du mois reste à valider ci-dessous.`]
                               : hz === 'soldes' || hz === 'profondes' || hz === 'fond'
-                                ? ['🔵', 'Acheté en soldes', `Ton DCA renforcé est passé pendant que le Bitcoin était sous sa tendance. Les mois de soldes sont ceux qui font la performance.`]
-                                : ['✅', 'DCA consolidé', `Engagement tenu. Un mois de plus dans le plan : la régularité, c'est ce qui fait gagner le DCA sur 20 ans.`];
+                                ? ['Acheté en soldes', `Ton DCA renforcé est passé pendant que le Bitcoin était sous sa tendance. Les mois de soldes sont ceux qui font la performance.`]
+                                : ['DCA consolidé', `Engagement tenu. Un mois de plus dans le plan : la régularité, c'est ce qui fait gagner le DCA sur 20 ans.`];
                         return (
                           <div className="rounded-tile p-5 space-y-3 border border-emerald-500/30 bg-emerald-500/10">
                             <div className="flex items-center justify-between gap-3">
-                              <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-300">{icon} Fait ce mois-ci</p>
+                              <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-emerald-300"><Check size={14} strokeWidth={3} /> Fait ce mois-ci</p>
                               {v.streak > 1 && <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-[11px] font-semibold text-emerald-200">{v.streak} mois d'affilée</span>}
                             </div>
                             <p className="text-2xl font-black italic leading-tight text-emerald-50">{headline}</p>
@@ -2400,7 +2407,7 @@ export default function NexusUltimateCloud() {
 
                       {a.sell.btc > 0 && (
                         <div className="rounded-tile p-5 space-y-3 border bg-emerald-500/10 border-emerald-500/30">
-                          <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-300">💰 Le marché paie</p>
+                          <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-300">Le marché paie</p>
                           <p className="text-2xl font-black italic leading-tight text-emerald-50">Vends {btcFmt(a.sell.btc)} BTC <span className="text-base">(≈ {eurFmt(a.sell.eur)})</span></p>
                           <p className="text-xs font-semibold text-zinc-300 leading-relaxed">Le BTC vaut ×{Math.max(...a.sell.mults)} ton prix moyen ({eurFmt(v.plan.pru)}) et la jauge est en zone {v.zone?.label || '—'}. Ta stratégie encaisse une partie de la part active — ton coffre ne bouge pas — et ces euros rechargent ta réserve pour le prochain creux.</p>
                           <button onClick={() => openBtcOrder('sell')} className="w-full py-3.5 rounded-chip bg-emerald-500 text-black text-[11px] font-black uppercase tracking-widest">C'est fait : j'ai vendu</button>
@@ -2413,25 +2420,8 @@ export default function NexusUltimateCloud() {
                       </div>
                       <p className="text-[11px] font-semibold text-zinc-500 -mt-2">Conseils issus de ta stratégie, écrite à froid. La décision reste la tienne.</p>
 
-                      <div className="grid grid-cols-3 gap-3 text-left">
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">PRU</p><p className="font-bold text-zinc-200">{v.plan.pru > 0 ? eurFmt(v.plan.pru) : '—'}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Cours</p><p className="font-bold text-zinc-200">{eurFmt(price)}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Multiple</p><p className="font-bold text-zinc-200">{v.plan.pru > 0 ? `×${(price / v.plan.pru).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}` : '—'}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Coffre 🔒</p><p className="font-bold text-zinc-200">{btcFmt(v.pockets.vault)}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Active</p><p className="font-bold text-zinc-200">{btcFmt(v.pockets.active)}</p></div>
-                        <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Réserve</p><p className="font-bold text-zinc-200">{eurFmt(v.plan.reserve)}</p><p className="text-[11px] font-semibold text-zinc-500 leading-tight">{eurFmt(v.plan.reserveEur)} · {eurFmt(v.plan.reserveEurc)} EURC</p></div>
-                      </div>
-
-                      {(v.next.buy || v.next.sell) && (
-                        <div className="space-y-1">
-                          <p className="text-[11px] font-semibold uppercase text-zinc-500">Prochains seuils</p>
-                          {v.next.buy && <p className="text-sm font-semibold text-zinc-300">Renfort −{Math.round(v.next.buy.dd * 100)} % à {eurFmt(v.next.buy.price)} <span className="text-zinc-500">({Math.round((v.next.buy.price / price - 1) * 100)} %)</span></p>}
-                          {v.next.sell && <p className="text-sm font-semibold text-zinc-300">Profit ×{v.next.sell.mult} PRU à {eurFmt(v.next.sell.price)} <span className="text-zinc-500">({v.next.sell.price >= price ? '+' : ''}{Math.round((v.next.sell.price / price - 1) * 100)} %{v.next.sell.price < price ? ', attend jauge ≥ 1,3' : ''})</span></p>}
-                        </div>
-                      )}
-
                       <div className="flex justify-between items-center">
-                        {v.kept.total > 0 ? <p className="text-[11px] font-semibold uppercase text-zinc-400">Plan tenu : {v.kept.kept} / {v.kept.total} mois</p> : <span />}
+                        <p className="text-[11px] font-semibold text-zinc-400">Réserve {eurFmt(v.plan.reserve)}{v.kept.total > 0 ? ` · plan tenu ${v.kept.kept} / ${v.kept.total} mois` : ''}</p>
                         {v.stale && v.market.at && <p className="text-[11px] font-semibold text-zinc-500">Données du {new Date(v.market.at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}</p>}
                       </div>
                       <button onClick={() => setCryptoView('btc')} className="w-full py-3 rounded-chip border border-orange-500/30 text-[11px] font-semibold uppercase text-orange-300 hover:bg-orange-500/10 flex items-center justify-center gap-1">Mon Bitcoin : bilan, graphe, journal <ChevronRight size={14} /></button>
