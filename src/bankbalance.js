@@ -3,7 +3,9 @@
 // Point de départ = solde lu sur la banque à une date (`anchor: { date, amount, pending }`,
 // `pending` = total des avances ce jour-là). Ensuite, chaque mouvement daté APRÈS ce jour
 // et jusqu'à aujourd'hui (inclus) s'applique :
-//  - le 1er de chaque mois : les deux virements (2 × « Virement / P ») ;
+//  - les virements de chacun (« Virement / P ») à leur jour réglable (`transfers: [{ id, name, day }]`,
+//    défaut : deux virements le 1er) ; un virement validé en avance (`received['id:YYYY-MM'] = date`)
+//    compte à sa date de réception, et pas une seconde fois à sa date prévue ;
 //  - chaque charge fixe à son jour de prélèvement (`day`, sans jour = le 1er) ;
 //  - les dépenses (−) et recettes (+) à leur date (les échéances deviennent des dépenses au jour J) ;
 //  - les avances : écart entre le total actuel et celui du départ (nouvelle / ajout = sortie,
@@ -41,13 +43,52 @@ export const monthlyEvents = (fixed, virement, from, to) => {
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 };
 
+const ym = (y, m) => `${y}-${pad(m + 1)}`;
+const parseYm = (s) => [Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1];
+const nextYm = (y, m) => (m === 11 ? [y + 1, 0] : [y, m + 1]);
+const DEFAULT_TRANSFERS = [{ id: 'v1', name: '1', day: 1 }, { id: 'v2', name: '2', day: 1 }];
+const transferList = (transfers) => (transfers?.length ? transfers : DEFAULT_TRANSFERS);
+
+// Virements datés dans ]from, to] (+ montant). Les mois validés en avance sont parcourus aussi.
+export const transferEvents = (transfers, received = {}, amount, from, to) => {
+  const out = [];
+  if (!(amount > 0)) return out;
+  transferList(transfers).forEach(t => {
+    let last = to.slice(0, 7);
+    Object.keys(received).forEach(k => {
+      const [id, month] = k.split(':');
+      if (id === String(t.id) && month > last) last = month;
+    });
+    let [y, m] = parseYm(from);
+    while (ym(y, m) <= last) {
+      const key = `${t.id}:${ym(y, m)}`;
+      const date = received[key] || iso(y, m, chargeDay(t, y, m));
+      if (date > from && date <= to) out.push({ date, amount, label: `Virement ${t.name}` });
+      [y, m] = nextYm(y, m);
+    }
+  });
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+};
+
+// Prochain virement d'une personne encore attendu (ni passé, ni validé) : { key, month, date }.
+export const nextTransfer = (t, received = {}, today) => {
+  let [y, m] = parseYm(today);
+  for (let i = 0; i < 36; i++) {
+    const key = `${t.id}:${ym(y, m)}`;
+    const date = iso(y, m, chargeDay(t, y, m));
+    if (!received[key] && date > today) return { key, month: ym(y, m), date };
+    [y, m] = nextYm(y, m);
+  }
+  return null;
+};
+
 const sumIn = (list, from, to) => list.reduce(
   (s, x) => (x.date && x.date > from && x.date <= to ? s + (Number(x.amount) || 0) : s), 0);
 
-export const bankBalance = ({ anchor, today, virement, fixed, paid, reimb, pendingTotal, dues }) => {
+export const bankBalance = ({ anchor, today, virement, fixed, paid, reimb, pendingTotal, dues, transfers, received = {} }) => {
   if (!anchor?.date) return null;
   const from = anchor.date;
-  const recurring = monthlyEvents(fixed, virement, from, today)
+  const recurring = [...monthlyEvents(fixed, 0, from, today), ...transferEvents(transfers, received, virement, from, today)]
     .reduce((s, e) => s + e.amount, 0);
   const balance = (Number(anchor.amount) || 0) + recurring
     - sumIn(paid, from, today) + sumIn(reimb, from, today)
@@ -58,6 +99,7 @@ export const bankBalance = ({ anchor, today, virement, fixed, paid, reimb, pendi
   const monthEnd = iso(y, m, lastDay(y, m));
   const upcoming = [
     ...monthlyEvents(fixed, 0, today, monthEnd),
+    ...transferEvents(transfers, received, virement, today, monthEnd),
     ...dues.filter(d => d.date > today && d.date <= monthEnd)
       .map(d => ({ date: d.date, amount: -(Number(d.amount) || 0), label: d.label })),
   ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));

@@ -13,7 +13,7 @@ import {
   newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
 import * as DP from './dcaplan.js';
-import { bankBalance, isBank } from './bankbalance.js';
+import { bankBalance, isBank, nextTransfer } from './bankbalance.js';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
 
@@ -843,7 +843,8 @@ export default function NexusUltimateCloud() {
 
   // --- SOLDE EN DIRECT DU COMPTE JOINT (src/bankbalance.js) ---
   // Compte `kind:'bank'` rangé dans savings_accounts (hors Épargne) : il porte seulement le
-  // point de départ `anchor: { date, amount, pending }`. Tout le reste est dérivé des flux datés.
+  // point de départ `anchor: { date, amount, pending }`, les virements de chacun `transfers: [{ id, name, day }]`
+  // et les virements validés en avance `received: { 'id:YYYY-MM': 'YYYY-MM-DD' }`. Le reste est dérivé des flux datés.
   const bankAccount = savingsAccounts.find(isBank) || null;
   const bankView = useMemo(() => {
     if (!bankAccount?.anchor) return null;
@@ -852,11 +853,24 @@ export default function NexusUltimateCloud() {
     return bankBalance({
       anchor: bankAccount.anchor, today: todayISO(), virement: totals.virement, fixed: fixedExpenses,
       paid: dated(exceptionalPaid), reimb: dated(reimbursements), pendingTotal: totals.totalPending, dues,
+      transfers: bankAccount.transfers, received: bankAccount.received || {},
     });
   }, [bankAccount, annualExpenses, fixedExpenses, exceptionalPaid, reimbursements, totals]);
+  const bankTransfers = bankAccount?.transfers?.length ? bankAccount.transfers
+    : [{ id: 'v1', name: 'Thomas', day: 1 }, { id: 'v2', name: '', day: 1 }];
   const openBank = () => {
-    setForm({ label: '', amount: bankView ? String(bankView.balance).replace('.', ',') : '', cat: 'fixed' });
+    setForm({
+      label: '', amount: bankView ? String(bankView.balance).replace('.', ',') : '', cat: 'fixed',
+      transfers: bankTransfers.map(t => ({ ...t, day: String(t.day || 1) })),
+    });
     setModal({ open: true, type: 'bank' });
+  };
+  // Virement reçu AVANT sa date prévue : il compte aujourd'hui, et plus à sa date (bouton « Reçu »).
+  const setTransferReceived = (key, date) => {
+    if (!bankAccount) return;
+    const received = { ...(bankAccount.received || {}) };
+    if (date) received[key] = date; else delete received[key];
+    setSavingsAccounts(savingsAccounts.map(a => (a.id === bankAccount.id ? { ...a, received } : a)));
   };
 
   // --- 4. LOGIQUES INDÉPENDANTES ---
@@ -1615,9 +1629,11 @@ export default function NexusUltimateCloud() {
       const amount = toNum(form.amount);
       if (isNaN(amount)) { setFormError('Indique le solde affiché par ta banque, par exemple 1 250,40.'); return; }
       const anchor = { date: todayISO(), amount, pending: totals.totalPending };
+      // Les id restent stables : les virements déjà validés en avance gardent leur effet.
+      const transfers = (form.transfers || bankTransfers).map((t, i) => ({ id: t.id, name: (t.name || '').trim() || `Virement ${i + 1}`, day: dayOf(t.day) || 1 }));
       setSavingsAccounts(bankAccount
-        ? savingsAccounts.map(a => (a.id === bankAccount.id ? { ...a, anchor } : a))
-        : [...savingsAccounts, { id: `bank-${Date.now()}`, kind: 'bank', name: 'Compte joint', anchor }]);
+        ? savingsAccounts.map(a => (a.id === bankAccount.id ? { ...a, anchor, transfers } : a))
+        : [...savingsAccounts, { id: `bank-${Date.now()}`, kind: 'bank', name: 'Compte joint', anchor, transfers, received: {} }]);
       setModal({ open: false, type: '', data: null });
       setForm({ label: '', amount: '', cat: 'fixed', targetAccount: '', startDate: '' });
       return;
@@ -1848,13 +1864,48 @@ export default function NexusUltimateCloud() {
                         {bankView.upcoming.map((u, i) => (
                           <li key={i} className="flex justify-between text-xs font-semibold">
                             <span className="text-zinc-400 truncate pr-3">{new Date(`${u.date}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} · {u.label}</span>
-                            <span className="text-red-300 shrink-0">{Math.round(u.amount).toLocaleString()}€</span>
+                            <span className={`shrink-0 ${u.amount > 0 ? 'text-emerald-300' : 'text-red-300'}`}>{u.amount > 0 ? '+' : ''}{Math.round(u.amount).toLocaleString()}€</span>
                           </li>
                         ))}
                       </ul>
                     </details>
                   )}
-                  <button type="button" onClick={openBank} className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Repartir du solde de la banque</button>
+                  {(() => {
+                    // Virements : prochain attendu de chacun (« Reçu » s'il arrive plus tôt) + ceux validés en avance (annulables).
+                    const today = todayISO();
+                    const received = bankAccount?.received || {};
+                    const fmt = (d) => new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+                    const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('fr-FR', { month: 'long' });
+                    const early = Object.entries(received).filter(([k, d]) => {
+                      const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
+                      return t && `${k.split(':')[1]}-${String(t.day || 1).padStart(2, '0')}` > today && d <= today; // encore à venir à sa date prévue
+                    });
+                    return (
+                      <div className="border-t border-white/5 pt-3 space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500">Virements · {totals.virement.toLocaleString()}€ chacun</p>
+                        {bankTransfers.map(t => {
+                          const n = nextTransfer(t, received, today);
+                          if (!n) return null;
+                          return (
+                            <div key={t.id} className="flex items-center justify-between gap-3">
+                              <span className="text-xs font-semibold text-zinc-300 min-w-0 truncate">{t.name || 'Virement'} · <span className="text-zinc-500">attendu le {fmt(n.date)}</span></span>
+                              <button type="button" onClick={() => setTransferReceived(n.key, today)} className="shrink-0 px-3 py-1.5 rounded-chip border border-emerald-500/30 text-emerald-300 text-[11px] font-bold uppercase tracking-widest hover:bg-emerald-500/10">Reçu</button>
+                            </div>
+                          );
+                        })}
+                        {early.map(([k, d]) => {
+                          const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
+                          return (
+                            <div key={k} className="flex items-center justify-between gap-3">
+                              <span className="text-xs font-semibold text-emerald-300/80 min-w-0 truncate">✓ {t.name || 'Virement'} de {monthName(k.split(':')[1])} reçu le {fmt(d)}</span>
+                              <button type="button" onClick={() => setTransferReceived(k, null)} className="shrink-0 text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Annuler</button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                  <button type="button" onClick={openBank} className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Réglages · repartir du solde de la banque</button>
                 </div>
               ) : (
                 <button type="button" onClick={openBank} className="relative z-10 w-full py-3 rounded-tile border border-emerald-500/30 text-emerald-300 text-xs font-bold uppercase tracking-widest hover:bg-emerald-500/10">Suivre le solde du compte joint</button>
@@ -4305,7 +4356,16 @@ export default function NexusUltimateCloud() {
 
                 {modal.type === 'bank' && (
                   <div className="space-y-2">
-                    <p className="text-sm text-zinc-300 font-semibold leading-snug">Recopie le solde affiché par ta banque aujourd'hui. L'app part de ce chiffre et applique ensuite chaque mouvement à sa date : vos virements le 1er, les charges à leur jour de prélèvement, les dépenses, recettes et avances.</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-widest text-emerald-400 pl-1">Vos virements · {totals.virement.toLocaleString()}€ chacun</p>
+                    {(form.transfers || []).map((t, i) => (
+                      <div key={t.id} className="flex items-center gap-2">
+                        <input aria-label={`Nom du virement ${i + 1}`} placeholder={i === 0 ? 'Thomas' : 'Prénom'} value={t.name} onChange={e => setForm({ ...form, transfers: form.transfers.map(x => (x.id === t.id ? { ...x, name: e.target.value } : x)) })} className="flex-1 min-w-0 bg-black/50 border border-white/10 rounded-chip px-4 py-3 outline-none focus:border-emerald-500 font-bold text-white" />
+                        <span className="text-xs font-semibold text-zinc-500">le</span>
+                        <input aria-label={`Jour du virement ${i + 1}`} inputMode="numeric" maxLength={2} value={t.day} onChange={e => setForm({ ...form, transfers: form.transfers.map(x => (x.id === t.id ? { ...x, day: e.target.value.replace(/[^0-9]/g, '') } : x)) })} className="w-16 bg-black/50 border border-white/10 rounded-chip px-3 py-3 outline-none focus:border-emerald-500 font-bold text-white text-center" />
+                      </div>
+                    ))}
+                    <p className="text-xs text-zinc-500 font-semibold leading-snug pb-3">Chaque virement s'ajoute tout seul le jour venu. Arrivé plus tôt ? Bouton « Reçu » sur le dashboard.</p>
+                    <p className="text-sm text-zinc-300 font-semibold leading-snug">Solde affiché par ta banque aujourd'hui. L'app part de ce chiffre et applique ensuite chaque mouvement à sa date : virements, charges à leur jour de prélèvement, dépenses, recettes et avances.</p>
                     <p className="text-xs text-zinc-500 font-semibold leading-snug">Un écart plus tard ? Une recette ou une dépense de régularisation suffit, ou repars d'ici.</p>
                   </div>
                 )}

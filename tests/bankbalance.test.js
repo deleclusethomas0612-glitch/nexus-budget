@@ -75,3 +75,39 @@ test('monthlyEvents : bornes exclusive / inclusive', () => {
 test('sans point de départ : null', () => {
   assert.equal(bankBalance({ anchor: null, today: '2026-12-10', virement: 1, fixed: [], paid: [], reimb: [], pendingTotal: 0, dues: [] }), null);
 });
+
+// --- Virements par personne (jour réglable, validation anticipée) ---
+import { nextTransfer, transferEvents } from '../src/bankbalance.js';
+
+const transfers = [{ id: 't', name: 'Thomas', day: 5 }, { id: 'c', name: 'Moitié', day: 25 }];
+
+test('virements : chacun à son jour, montant = virement / P', () => {
+  const base = { anchor, virement: 1000, fixed: [], paid: [], reimb: [], pendingTotal: 200, dues: [], transfers, received: {} };
+  assert.equal(bankBalance({ ...base, today: '2026-12-24' }).balance, 1500);
+  assert.equal(bankBalance({ ...base, today: '2026-12-25' }).balance, 2500);
+  assert.equal(bankBalance({ ...base, today: '2027-01-05' }).balance, 3500);
+});
+
+test('virement validé en avance : compté à sa date de réception, pas une 2e fois', () => {
+  const received = { 't:2027-01': '2026-12-10' };
+  const base = { anchor, virement: 1000, fixed: [], paid: [], reimb: [], pendingTotal: 200, dues: [], transfers, received };
+  assert.equal(bankBalance({ ...base, today: '2026-12-10' }).balance, 2500);
+  assert.equal(bankBalance({ ...base, today: '2027-01-05' }).balance, 1500 + 1000 + 1000); // 10/12 (janv. anticipé) + 25/12
+});
+
+test('fin de mois : inclut les virements attendus ce mois-ci (+)', () => {
+  const r = bankBalance({ anchor, today: '2026-12-10', virement: 1000, fixed: [], paid: [], reimb: [], pendingTotal: 200, dues: [], transfers, received: {} });
+  assert.equal(r.endOfMonth, 2500);
+  assert.deepEqual(r.upcoming.map(u => [u.date, u.label, u.amount]), [['2026-12-25', 'Virement Moitié', 1000]]);
+});
+
+test('nextTransfer : prochain virement non reçu, après aujourd’hui', () => {
+  assert.deepEqual(nextTransfer(transfers[0], {}, '2026-12-09'), { key: 't:2027-01', month: '2027-01', date: '2027-01-05' });
+  assert.deepEqual(nextTransfer(transfers[1], {}, '2026-12-09'), { key: 'c:2026-12', month: '2026-12', date: '2026-12-25' });
+  assert.deepEqual(nextTransfer(transfers[0], { 't:2027-01': '2026-12-09' }, '2026-12-09'), { key: 't:2027-02', month: '2027-02', date: '2027-02-05' });
+});
+
+test('sans virements réglés : les deux le 1er (comportement historique)', () => {
+  const ev = transferEvents(undefined, {}, 100, '2026-12-05', '2027-01-01');
+  assert.deepEqual(ev.map(e => [e.date, e.amount]), [['2027-01-01', 100], ['2027-01-01', 100]]);
+});
