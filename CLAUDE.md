@@ -67,6 +67,7 @@ Tout est dans le `useMemo` `totals` de [`src/App.jsx`](src/App.jsx).
   - **− chaque charge fixe** à son jour `day` (champ facultatif « Jour de prélèvement » du formulaire Mensuel, borné à la fin du mois) ; **sans jour = le 1er** (enveloppes manuelles) ;
   - **− dépenses / + recettes** datées (`flowOn`), donc les échéances au jour J ;
   - **avances** : `−(total actuel − anchor.pending)` (nouvelle / ajout = sortie, remboursement = entrée, absorption neutre). Les avances sur épargne ne touchent pas ce compte.
+- **Jour du recalage** : `anchor.at` (ms) horodate le recalage ; un flux daté de ce jour compte seulement s'il a été saisi après (`at` = `id` de la dépense / recette, `received[...] = { date, at }`). Sans ça, un « Reçu » validé le jour d'un recalage retirait le virement prévu sans l'ajouter au solde (bug du 9/12/2026, test de régression). Ancien format `received` = chaîne de date, relu par `receivedDate`.
 - Montants actuels des charges appliqués aux mois passés ; un écart se corrige par une recette / dépense de régularisation (choix de Thomas) ou « Repartir du solde de la banque ». Cash Dispo, virement et graphe **inchangés**.
 
 ### Échéances datées sur les provisions annuelles

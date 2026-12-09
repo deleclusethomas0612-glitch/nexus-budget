@@ -111,3 +111,27 @@ test('sans virements réglés : les deux le 1er (comportement historique)', () =
   const ev = transferEvents(undefined, {}, 100, '2026-12-05', '2027-01-01');
   assert.deepEqual(ev.map(e => [e.date, e.amount]), [['2027-01-01', 100], ['2027-01-01', 100]]);
 });
+
+// --- Le jour même du point de départ : ce qui est saisi APRÈS le recalage compte (bug du 9/12) ---
+const anchorAt = { date: '2026-12-09', amount: 578.84, pending: 0, at: 1000 };
+const bug = { anchor: anchorAt, today: '2026-12-09', virement: 1025, pendingTotal: 0, transfers: [{ id: 'v1', name: 'Thomas', day: 27 }] };
+const dues = [{ date: '2026-12-28', amount: 551, label: 'Régul IR' }];
+
+test('« Reçu » le jour du recalage : ajouté au solde, fin de mois inchangée', () => {
+  const sans = bankBalance({ ...bug, fixed: [], paid: [], reimb: [], dues, received: {} });
+  const avec = bankBalance({ ...bug, fixed: [], paid: [], reimb: [], dues, received: { 'v1:2026-12': { date: '2026-12-09', at: 2000 } } });
+  assert.equal(avec.balance, 1603.84);
+  assert.equal(avec.endOfMonth, sans.endOfMonth);
+});
+
+test('« Reçu » avant le recalage du même jour : déjà dans le solde de la banque', () => {
+  const r = bankBalance({ ...bug, fixed: [], paid: [], reimb: [], dues, received: { 'v1:2026-12': { date: '2026-12-09', at: 500 } } });
+  assert.equal(r.balance, 578.84);
+});
+
+test('dépense / recette saisie le jour du recalage : comptée si créée après', () => {
+  const r = bankBalance({ ...bug, fixed: [], dues: [], received: {},
+    paid: [{ date: '2026-12-09', amount: 30, at: 1500 }, { date: '2026-12-09', amount: 99, at: 900 }],
+    reimb: [{ date: '2026-12-09', amount: 50, at: 1600 }] });
+  assert.equal(r.balance, 578.84 - 30 + 50);
+});

@@ -10,7 +10,10 @@
 //  - les dépenses (−) et recettes (+) à leur date (les échéances deviennent des dépenses au jour J) ;
 //  - les avances : écart entre le total actuel et celui du départ (nouvelle / ajout = sortie,
 //    remboursement = entrée ; une absorption est neutre : avance −X, dépense +X).
-// Dates au format 'YYYY-MM-DD' (comparaison lexicale).
+// Dates au format 'YYYY-MM-DD' (comparaison lexicale). Le jour même du point de départ, un flux
+// compte s'il a été saisi APRÈS le recalage (`at` du flux > `anchor.at`, horodatages en ms) : le
+// solde lu sur la banque ne le contient pas encore. Ancien point de départ sans `at` : rien ce jour-là
+// (sauf un virement « Reçu », toujours validé après le recalage).
 
 export const isBank = (a) => a?.kind === 'bank';
 
@@ -49,8 +52,15 @@ const nextYm = (y, m) => (m === 11 ? [y + 1, 0] : [y, m + 1]);
 const DEFAULT_TRANSFERS = [{ id: 'v1', name: '1', day: 1 }, { id: 'v2', name: '2', day: 1 }];
 const transferList = (transfers) => (transfers?.length ? transfers : DEFAULT_TRANSFERS);
 
+// Date d'un virement validé : 'YYYY-MM-DD' (ancien format) ou { date, at }.
+export const receivedDate = (v) => (typeof v === 'string' ? v : v?.date) || null;
+
+// Flux du jour du point de départ : compté seulement s'il a été saisi après le recalage.
+const afterAnchor = (date, at, from, anchorAt) => date > from
+  || (date === from && Number.isFinite(anchorAt) && Number.isFinite(at) && at > anchorAt);
+
 // Virements datés dans ]from, to] (+ montant). Les mois validés en avance sont parcourus aussi.
-export const transferEvents = (transfers, received = {}, amount, from, to) => {
+export const transferEvents = (transfers, received = {}, amount, from, to, anchorAt) => {
   const out = [];
   if (!(amount > 0)) return out;
   transferList(transfers).forEach(t => {
@@ -62,8 +72,12 @@ export const transferEvents = (transfers, received = {}, amount, from, to) => {
     let [y, m] = parseYm(from);
     while (ym(y, m) <= last) {
       const key = `${t.id}:${ym(y, m)}`;
-      const date = received[key] || iso(y, m, chargeDay(t, y, m));
-      if (date > from && date <= to) out.push({ date, amount, label: `Virement ${t.name}` });
+      const rec = received[key];
+      const date = receivedDate(rec) || iso(y, m, chargeDay(t, y, m));
+      // Validé « Reçu » le jour même du recalage : compté s'il est postérieur au recalage. `anchorAt`
+      // absent = pas de « même jour » (fenêtre « à venir », qui part d'aujourd'hui exclu).
+      const sameDay = rec && date === from && anchorAt !== undefined && (!Number.isFinite(rec.at) || rec.at > anchorAt);
+      if ((date > from || sameDay) && date <= to) out.push({ date, amount, label: `Virement ${t.name}` });
       [y, m] = nextYm(y, m);
     }
   });
@@ -82,16 +96,18 @@ export const nextTransfer = (t, received = {}, today) => {
   return null;
 };
 
-const sumIn = (list, from, to) => list.reduce(
-  (s, x) => (x.date && x.date > from && x.date <= to ? s + (Number(x.amount) || 0) : s), 0);
+const sumIn = (list, from, to, anchorAt) => list.reduce(
+  (s, x) => (x.date && afterAnchor(x.date, Number(x.at), from, anchorAt) && x.date <= to ? s + (Number(x.amount) || 0) : s), 0);
 
 export const bankBalance = ({ anchor, today, virement, fixed, paid, reimb, pendingTotal, dues, transfers, received = {} }) => {
   if (!anchor?.date) return null;
   const from = anchor.date;
-  const recurring = [...monthlyEvents(fixed, 0, from, today), ...transferEvents(transfers, received, virement, from, today)]
+  const anchorAt = Number(anchor.at);
+  // Ancien point de départ sans horodatage : un « Reçu » du jour lui est forcément postérieur.
+  const recurring = [...monthlyEvents(fixed, 0, from, today), ...transferEvents(transfers, received, virement, from, today, Number.isFinite(anchorAt) ? anchorAt : 0)]
     .reduce((s, e) => s + e.amount, 0);
   const balance = (Number(anchor.amount) || 0) + recurring
-    - sumIn(paid, from, today) + sumIn(reimb, from, today)
+    - sumIn(paid, from, today, anchorAt) + sumIn(reimb, from, today, anchorAt)
     - ((Number(pendingTotal) || 0) - (Number(anchor.pending) || 0));
 
   // Reste du mois en cours : charges fixes + échéances armées encore à venir.

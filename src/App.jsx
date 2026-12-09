@@ -13,7 +13,7 @@ import {
   newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
 import * as DP from './dcaplan.js';
-import { bankBalance, isBank, nextTransfer } from './bankbalance.js';
+import { bankBalance, isBank, nextTransfer, receivedDate } from './bankbalance.js';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
 
@@ -848,7 +848,7 @@ export default function NexusUltimateCloud() {
   const bankAccount = savingsAccounts.find(isBank) || null;
   const bankView = useMemo(() => {
     if (!bankAccount?.anchor) return null;
-    const dated = (list) => list.map(x => { const d = flowOn(x); return { date: d ? isoOf(d) : null, amount: x.amount }; });
+    const dated = (list) => list.map(x => { const d = flowOn(x); return { date: d ? isoOf(d) : null, amount: x.amount, at: Number(x.id) }; });
     const dues = annualExpenses.flatMap(e => dueList(e).map(x => ({ date: x.date, amount: x.amount, label: e.name })));
     return bankBalance({
       anchor: bankAccount.anchor, today: todayISO(), virement: totals.virement, fixed: fixedExpenses,
@@ -869,7 +869,7 @@ export default function NexusUltimateCloud() {
   const setTransferReceived = (key, date) => {
     if (!bankAccount) return;
     const received = { ...(bankAccount.received || {}) };
-    if (date) received[key] = date; else delete received[key];
+    if (date) received[key] = { date, at: Date.now() }; else delete received[key];
     setSavingsAccounts(savingsAccounts.map(a => (a.id === bankAccount.id ? { ...a, received } : a)));
   };
 
@@ -1628,7 +1628,7 @@ export default function NexusUltimateCloud() {
       // Solde lu sur la banque aujourd'hui (peut être négatif ou nul) = nouveau point de départ.
       const amount = toNum(form.amount);
       if (isNaN(amount)) { setFormError('Indique le solde affiché par ta banque, par exemple 1 250,40.'); return; }
-      const anchor = { date: todayISO(), amount, pending: totals.totalPending };
+      const anchor = { date: todayISO(), at: Date.now(), amount, pending: totals.totalPending };
       // Les id restent stables : les virements déjà validés en avance gardent leur effet.
       const transfers = (form.transfers || bankTransfers).map((t, i) => ({ id: t.id, name: (t.name || '').trim() || `Virement ${i + 1}`, day: dayOf(t.day) || 1 }));
       setSavingsAccounts(bankAccount
@@ -3518,7 +3518,7 @@ export default function NexusUltimateCloud() {
               const received = bankAccount?.received || {};
               const fmt = (d) => new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
               const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('fr-FR', { month: 'long' });
-              const early = Object.entries(received).filter(([k, d]) => {
+              const early = Object.entries(received).map(([k, v]) => [k, receivedDate(v)]).filter(([k, d]) => {
                 const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
                 return t && `${k.split(':')[1]}-${String(t.day || 1).padStart(2, '0')}` > today && d <= today; // encore à venir à sa date prévue
               });
