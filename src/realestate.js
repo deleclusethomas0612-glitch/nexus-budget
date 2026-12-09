@@ -26,8 +26,8 @@ export const iraFor = (loan, crd, paid) => {
 };
 
 export const isRealEstate = (a) => a?.kind === 'realestate';
-// Compte épargne « argent » : ni crypto, ni bien immobilier.
-export const isMoneyAccount = (a) => a?.kind !== 'crypto' && a?.kind !== 'realestate';
+// Compte épargne « argent » : ni crypto, ni bien immobilier, ni compte joint (solde en direct du dashboard).
+export const isMoneyAccount = (a) => a?.kind !== 'crypto' && a?.kind !== 'realestate' && a?.kind !== 'bank';
 
 const round2 = (x) => Math.round(x * 100) / 100;
 

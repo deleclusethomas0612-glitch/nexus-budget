@@ -4,7 +4,7 @@ import {
   TrendingUp, Users, Wallet, Plus, Check, X, Trash2, Pencil,
   History as HistoryIcon, Zap, HeartPulse,
   Receipt, ArrowDownLeft, ArrowUpRight, Home, Calendar, Coins, LogOut, Flame,
-  PiggyBank, CheckSquare, MessageSquare, Archive, GripVertical, LineChart, RefreshCw, Bitcoin, CalendarClock, Building2, Settings, UserRound, ArrowLeft, ChevronRight, Eye, EyeOff, KeyRound, Mail
+  PiggyBank, CheckSquare, MessageSquare, Archive, GripVertical, LineChart, RefreshCw, Bitcoin, CalendarClock, Building2, Settings, UserRound, ArrowLeft, ChevronRight, ChevronDown, Eye, EyeOff, KeyRound, Mail
 } from 'lucide-react';
 import { supabase } from './supabase';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
@@ -13,6 +13,7 @@ import {
   newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
 import * as DP from './dcaplan.js';
+import { bankBalance, isBank } from './bankbalance.js';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
 
@@ -135,10 +136,8 @@ const dueList = (e) => {
 const dueTotal = (e) => dueList(e).reduce((s, d) => s + (Number(d.amount) || 0), 0);
 
 // Date du jour au format ISO (YYYY-MM-DD), en heure locale.
-const todayISO = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const todayISO = () => isoOf(new Date());
 
 // Onglets : ordre de navigation (et du swipe), nom affiché, icône et couleur de la page.
 const TABS = [
@@ -158,7 +157,7 @@ const MODAL_TITLES = {
   exceptional: 'Dépense', reimbursement: 'Recette', pending: 'Avance',
   repay_partial: 'Remboursement', repay_savings_advance: 'Remboursement épargne',
   expense: 'Charge commune', edit_history: "Modifier l'écriture", profile: 'Mon profil',
-  btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin', dca_plan: 'DCA Bourse', dca_order: 'Ordre Bourse',
+  btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin', dca_plan: 'DCA Bourse', dca_order: 'Ordre Bourse', bank: 'Compte joint',
 };
 // Pastille de zone du Plan Bitcoin.
 const BTC_ZONE_LABEL = { fond: 'Fond', profondes: 'Soldes profondes', soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
@@ -182,10 +181,13 @@ const MODAL_CTA = {
   edit_history: ['Enregistrer', 'bg-emerald-600'],
   create_savings_account: ['Créer le compte', 'bg-emerald-600'],
   create_personal_expense: ['Enregistrer', 'bg-emerald-600'],
+  bank: ['Partir de ce solde', 'bg-emerald-600'],
 };
 
 // Montant saisi au clavier : accepte « 84,90 », « 84.90 », « 1 380 » et les nombres déjà typés.
 const toNum = (v) => parseFloat(String(v ?? '').replace(/[\s\u00a0\u202f\u20ac]/g, '').replace(',', '.'));
+// Jour de prélèvement saisi (1 à 31), sinon null (= le 1er du mois).
+const dayOf = (v) => { const d = parseInt(v, 10); return d >= 1 && d <= 31 ? d : null; };
 
 // Annulation d'une suppression : remet dans `cur` les éléments que l'action avait retirés
 // (à leur place d'origine) et enlève ceux qu'elle avait ajoutés, sans toucher aux autres
@@ -837,6 +839,24 @@ export default function NexusUltimateCloud() {
     return { virement, realCash, projections, provision, totalFixed, totalAnnual, totalPending };
   }, [fixedExpenses, annualExpenses, reimbursements, exceptionalPaid, pending]);
 
+  // --- SOLDE EN DIRECT DU COMPTE JOINT (src/bankbalance.js) ---
+  // Compte `kind:'bank'` rangé dans savings_accounts (hors Épargne) : il porte seulement le
+  // point de départ `anchor: { date, amount, pending }`. Tout le reste est dérivé des flux datés.
+  const bankAccount = savingsAccounts.find(isBank) || null;
+  const bankView = useMemo(() => {
+    if (!bankAccount?.anchor) return null;
+    const dated = (list) => list.map(x => { const d = flowOn(x); return { date: d ? isoOf(d) : null, amount: x.amount }; });
+    const dues = annualExpenses.flatMap(e => dueList(e).map(x => ({ date: x.date, amount: x.amount, label: e.name })));
+    return bankBalance({
+      anchor: bankAccount.anchor, today: todayISO(), virement: totals.virement, fixed: fixedExpenses,
+      paid: dated(exceptionalPaid), reimb: dated(reimbursements), pendingTotal: totals.totalPending, dues,
+    });
+  }, [bankAccount, annualExpenses, fixedExpenses, exceptionalPaid, reimbursements, totals]);
+  const openBank = () => {
+    setForm({ label: '', amount: bankView ? String(bankView.balance).replace('.', ',') : '', cat: 'fixed' });
+    setModal({ open: true, type: 'bank' });
+  };
+
   // --- 4. LOGIQUES INDÉPENDANTES ---
   // Prix d'une ligne de fonds : VL live si dispo, sinon dernière VL en cache.
   const fundPrice = (h) => (vlMap[h.fundId]?.vl ?? h.lastVL ?? 0);
@@ -955,12 +975,12 @@ export default function NexusUltimateCloud() {
   savingsAccounts.forEach(a => {
     if (a.kind === 'crypto') {
       if (!savingsDisplay.includes(CRYPTO_ROW)) savingsDisplay.push(CRYPTO_ROW);
-    } else if (!isRealEstate(a)) savingsDisplay.push(a);
+    } else if (!isRealEstate(a) && !isBank(a)) savingsDisplay.push(a);
   });
   // Le bien immobilier (page Immobilier) n'est pas dans la liste : on le réinjecte pour ne pas le perdre.
   const reorderSavings = (newList) => setSavingsAccounts([
     ...newList.flatMap(item => (item === CRYPTO_ROW ? cryptoAssets : [item])),
-    ...savingsAccounts.filter(isRealEstate),
+    ...savingsAccounts.filter(a => isRealEstate(a) || isBank(a)),
   ]);
   // Réordonner les cryptos (page Crypto) sans toucher à la position du bloc dans l'épargne.
   const reorderCryptos = (newList) => {
@@ -1588,6 +1608,18 @@ export default function NexusUltimateCloud() {
       setForm({ label: '', amount: '', cat: 'fixed', targetAccount: '', startDate: '' });
       return;
     }
+    if (modal.type === 'bank') {
+      // Solde lu sur la banque aujourd'hui (peut être négatif ou nul) = nouveau point de départ.
+      const amount = toNum(form.amount);
+      if (isNaN(amount)) { setFormError('Indique le solde affiché par ta banque, par exemple 1 250,40.'); return; }
+      const anchor = { date: todayISO(), amount, pending: totals.totalPending };
+      setSavingsAccounts(bankAccount
+        ? savingsAccounts.map(a => (a.id === bankAccount.id ? { ...a, anchor } : a))
+        : [...savingsAccounts, { id: `bank-${Date.now()}`, kind: 'bank', name: 'Compte joint', anchor }]);
+      setModal({ open: false, type: '', data: null });
+      setForm({ label: '', amount: '', cat: 'fixed', targetAccount: '', startDate: '' });
+      return;
+    }
     const val = toNum(form.amount);
     if (isNaN(val) || val <= 0) { setFormError('Indique un montant supérieur à 0, par exemple 84,90.'); return; }
     const sharedId = Date.now();
@@ -1632,7 +1664,7 @@ export default function NexusUltimateCloud() {
       const editing = modal.data;
       const nowFixed = form.cat === 'fixed';
       const item = nowFixed
-        ? { id: editing ? editing.id : sharedId, name: form.label, amount: val }
+        ? { id: editing ? editing.id : sharedId, name: form.label, amount: val, ...(dayOf(form.day) ? { day: dayOf(form.day) } : {}) }
         : { id: editing ? editing.id : sharedId, name: form.label, amount: val, startDate: form.startDate || null };
       if (editing) {
         const wasFixed = fixedExpenses.some(x => x.id === editing.id);
@@ -1779,15 +1811,52 @@ export default function NexusUltimateCloud() {
             <div className="bg-zinc-900/40 border border-white/10 rounded-card p-6 relative overflow-hidden backdrop-blur-xl shadow-2xl neon-pulse">
               <div className="absolute -top-24 -right-24 w-64 h-64 bg-emerald-600/10 blur-[100px]" />
               <div className="flex justify-between items-start mb-4 relative z-10">
-                <div>
-                  <p className="text-zinc-500 text-[11px] font-semibold uppercase tracking-widest mb-1">Cash Dispo</p>
-                  <h2 className="text-5xl font-black tracking-tighter italic"><Swap v={totals.realCash}>{totals.realCash.toLocaleString()}€</Swap></h2>
+                <div className="min-w-0">
+                  <p className="text-zinc-500 text-[11px] font-semibold uppercase tracking-widest mb-1">{bankView ? 'Solde du compte joint' : 'Cash Dispo'}</p>
+                  {bankView ? (
+                    <h2 className={`text-5xl font-black tracking-tighter italic ${bankView.balance < 0 ? 'text-red-400' : ''}`}><Swap v={bankView.balance}>{bankView.balance.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}€</Swap></h2>
+                  ) : (
+                    <h2 className="text-5xl font-black tracking-tighter italic"><Swap v={totals.realCash}>{totals.realCash.toLocaleString()}€</Swap></h2>
+                  )}
                 </div>
-                <div className="bg-amber-500/10 border border-amber-500/30 rounded-chip px-4 py-2 text-right shadow-lg shadow-amber-500/5">
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-chip px-4 py-2 text-right shadow-lg shadow-amber-500/5 shrink-0">
                   <p className="text-amber-500 text-[11px] font-semibold uppercase tracking-widest leading-none mb-1.5">Avances</p>
                   <p className="text-xl font-black italic text-amber-400 leading-none"><Swap v={totals.totalPending}>{totals.totalPending.toLocaleString()}€</Swap></p>
                 </div>
               </div>
+              {bankView ? (
+                <div className="relative z-10 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="bg-black/30 rounded-chip px-4 py-3">
+                      <p className="text-zinc-500 text-[11px] font-semibold uppercase tracking-widest mb-1">Cash Dispo</p>
+                      <p className="text-xl font-black italic text-emerald-300"><Swap v={totals.realCash}>{totals.realCash.toLocaleString()}€</Swap></p>
+                    </div>
+                    <div className="bg-black/30 rounded-chip px-4 py-3">
+                      <p className="text-zinc-500 text-[11px] font-semibold uppercase tracking-widest mb-1">Fin du mois</p>
+                      <p className={`text-xl font-black italic ${bankView.endOfMonth < 0 ? 'text-red-400' : 'text-white'}`}>{Math.round(bankView.endOfMonth).toLocaleString()}€</p>
+                    </div>
+                  </div>
+                  {bankView.upcoming.length > 0 && (
+                    <details className="group">
+                      <summary className="list-none cursor-pointer flex items-center justify-between text-xs font-semibold text-zinc-400 py-1">
+                        <span>{bankView.upcoming.length} prélèvement{bankView.upcoming.length > 1 ? 's' : ''} d'ici la fin du mois</span>
+                        <ChevronDown size={14} className="transition-transform group-open:rotate-180" />
+                      </summary>
+                      <ul className="mt-2 space-y-1.5">
+                        {bankView.upcoming.map((u, i) => (
+                          <li key={i} className="flex justify-between text-xs font-semibold">
+                            <span className="text-zinc-400 truncate pr-3">{new Date(`${u.date}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} · {u.label}</span>
+                            <span className="text-red-300 shrink-0">{Math.round(u.amount).toLocaleString()}€</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  <button type="button" onClick={openBank} className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Repartir du solde de la banque</button>
+                </div>
+              ) : (
+                <button type="button" onClick={openBank} className="relative z-10 w-full py-3 rounded-tile border border-emerald-500/30 text-emerald-300 text-xs font-bold uppercase tracking-widest hover:bg-emerald-500/10">Suivre le solde du compte joint</button>
+              )}
             </div>
             {(() => {
               const thisYear = new Date().getFullYear();
@@ -3438,14 +3507,14 @@ export default function NexusUltimateCloud() {
                           <div className="w-10 h-10 bg-pink-400/10 rounded-chip flex items-center justify-center text-pink-300">{getIcon(e.name)}</div>
                           <div>
                             <p className="text-sm font-black italic uppercase text-left">{e.name}</p>
-                            <p className="text-[11px] text-zinc-500 font-semibold uppercase tracking-widest text-left">Charge Fixe</p>
+                            <p className="text-[11px] text-zinc-500 font-semibold uppercase tracking-widest text-left">{e.day ? `Prélevée le ${e.day}` : 'Charge fixe · le 1er'}</p>
                           </div>
                         </div>
                         <div className="flex items-center gap-4">
                           <div className="flex flex-col items-end">
                             <span className="text-xl font-black italic text-pink-300">{Number(e.amount).toLocaleString()}€</span>
                             <div className="flex gap-6">
-                              <button aria-label="Modifier" onClick={() => { setForm({ label: e.name, amount: e.amount, cat: 'fixed', startDate: '' }); setModal({ open: true, type: 'expense', data: e }); }} className="ib text-zinc-500 hover:text-white"><Pencil size={14} /></button>
+                              <button aria-label="Modifier" onClick={() => { setForm({ label: e.name, amount: e.amount, cat: 'fixed', startDate: '', day: e.day || '' }); setModal({ open: true, type: 'expense', data: e }); }} className="ib text-zinc-500 hover:text-white"><Pencil size={14} /></button>
                               <button onClick={() => commitWithUndo(`Charge « ${e.name} » supprimée`, { fixedExpenses: fixedExpenses.filter(x => x.id !== e.id) })} aria-label={`Supprimer ${e.name}`} className="ib text-zinc-500 hover:text-red-500"><Trash2 size={14} /></button>
                             </div>
                           </div>
@@ -3748,7 +3817,7 @@ export default function NexusUltimateCloud() {
                   );
                 })()}
 
-                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && !form.targetPending && (
+                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && modal.type !== 'bank' && !form.targetPending && (
                   <div className="space-y-6">
                     {modal.type === 'expense' && (
                       <div className="flex gap-2 bg-black/50 p-1 rounded-chip">
@@ -3757,6 +3826,13 @@ export default function NexusUltimateCloud() {
                       </div>
                     )}
                     <input autoFocus className="w-full bg-black/50 border border-white/10 rounded-chip p-6 outline-none focus:border-emerald-500 font-bold text-lg text-white" placeholder="Nom / Libellé" value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />
+                    {modal.type === 'expense' && form.cat === 'fixed' && (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-pink-300 pl-4">Jour de prélèvement (optionnel)</p>
+                        <input type="text" inputMode="numeric" maxLength={2} aria-label="Jour de prélèvement" className="w-full bg-black/50 border border-white/10 rounded-chip p-5 outline-none focus:border-emerald-500 font-bold text-white" placeholder="ex. 5" value={form.day || ''} onChange={e => setForm({ ...form, day: e.target.value.replace(/[^0-9]/g, '') })} />
+                        <p className="text-xs text-zinc-400 font-semibold pl-4 leading-snug">Sert au solde du compte joint. Vide = le 1er du mois (enveloppe manuelle).</p>
+                      </div>
+                    )}
                     {modal.type === 'expense' && form.cat === 'annual' && (
                       <div className="space-y-2">
                         <p className="text-[11px] font-semibold uppercase text-emerald-500 pl-4">Date de démarrage (optionnel)</p>
@@ -4192,6 +4268,13 @@ export default function NexusUltimateCloud() {
                       </div>
                     </div>
                     <p className="text-xs text-zinc-400 font-semibold pl-2 leading-snug">Valeur = volume × cours Coinbase (EUR), arrondie à l'euro.</p>
+                  </div>
+                )}
+
+                {modal.type === 'bank' && (
+                  <div className="space-y-2">
+                    <p className="text-sm text-zinc-300 font-semibold leading-snug">Recopie le solde affiché par ta banque aujourd'hui. L'app part de ce chiffre et applique ensuite chaque mouvement à sa date : vos virements le 1er, les charges à leur jour de prélèvement, les dépenses, recettes et avances.</p>
+                    <p className="text-xs text-zinc-500 font-semibold leading-snug">Un écart plus tard ? Une recette ou une dépense de régularisation suffit, ou repars d'ici.</p>
                   </div>
                 )}
 

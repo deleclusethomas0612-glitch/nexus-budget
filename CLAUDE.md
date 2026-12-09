@@ -22,7 +22,7 @@ Une seule table Supabase `nexus_data`, une ligne par utilisateur (`user_id`). Ch
 
 | State / colonne | Forme des items |
 |---|---|
-| `fixedExpenses` / `fixed_expenses` | `{ id, name, amount }` (charges communes mensuelles) |
+| `fixedExpenses` / `fixed_expenses` | `{ id, name, amount, day? }` (charges communes mensuelles ; `day` = jour de prélèvement, solde du compte joint) |
 | `annualExpenses` / `annual_expenses` | `{ id, name, amount, startDate\|null, dueSchedule: [{ id, date, amount }], noProvision? }` (provisions annuelles ; `dueSchedule` = échéances armées et `noProvision:true` = **dépense programmée** du dashboard, cf. ci-dessous. Ancien format scalaire `dueDate`/`dueAmount` encore relu par `dueList`) |
 | `pending` / `pending` | `{ id, label, amount }` (avances en cours, onglet dashboard) |
 | `reimbursements` / `reimbursements` | `{ id, label, amount, paidOn }` (recettes ; `paidOn` = jour ISO, cf. datation des flux) |
@@ -58,6 +58,16 @@ Tout est dans le `useMemo` `totals` de [`src/App.jsx`](src/App.jsx).
 - **`realCash`** (Cash Dispo) = `round(accProvision(maintenant) + totalReimbursed − totalPaid − totalPending)`. `startCash = 0`.
 - **Projection** = 12 barres Jan→Déc, avec **bascule année en cours / année suivante** (puces émeraude au-dessus du graphe, state `projYear` non persisté). `buildProjection(year)` dans `totals` → `totals.projections[year]`. Aucune estimation automatique des charges annuelles de l'année suivante : seules les échéances armées saisies la creusent (choix utilisateur, sept. 2026).
 - **Total épargne** = Σ valeur des comptes. **Portefeuille** = `round(Σ(parts × VL) + cash)`, arrondi à l'euro (pas de centimes ; les parts sont fractionnées).
+
+### Solde en direct du compte joint (déc. 2026)
+
+- Carte héro du dashboard : **solde du compte joint au jour près** (en grand), avec Cash Dispo, Avances et « Fin du mois » (prélèvements restants, liste dépliable). Sans point de départ : Cash Dispo comme avant + bouton « Suivre le solde du compte joint ».
+- Logique pure dans [`src/bankbalance.js`](src/bankbalance.js) (tests `tests/bankbalance.test.js`). Point de départ = solde lu sur la banque **aujourd'hui** (tiroir `bank`, montant négatif permis), stocké dans `savings_accounts` comme compte `{ id, kind:'bank', name, anchor: { date, amount, pending } }` — **exclu** de l'Épargne (`isMoneyAccount`, `savingsDisplay`, réinjecté par `reorderSavings`). Puis, pour chaque jour après le départ et jusqu'à aujourd'hui inclus :
+  - **+ 2 × `virement`** le 1er de chaque mois (vos deux parts, choix de Thomas : comme le calcul actuel) ;
+  - **− chaque charge fixe** à son jour `day` (champ facultatif « Jour de prélèvement » du formulaire Mensuel, borné à la fin du mois) ; **sans jour = le 1er** (enveloppes manuelles) ;
+  - **− dépenses / + recettes** datées (`flowOn`), donc les échéances au jour J ;
+  - **avances** : `−(total actuel − anchor.pending)` (nouvelle / ajout = sortie, remboursement = entrée, absorption neutre). Les avances sur épargne ne touchent pas ce compte.
+- Montants actuels des charges appliqués aux mois passés ; un écart se corrige par une recette / dépense de régularisation (choix de Thomas) ou « Repartir du solde de la banque ». Cash Dispo, virement et graphe **inchangés**.
 
 ### Échéances datées sur les provisions annuelles
 
@@ -159,7 +169,7 @@ Chaque flux porte son jour réel, ce qui le place sur le **bon mois** du graphe 
 npm run dev      # dev local (Vite). NB: /api/vl n'existe QUE sur Vercel, pas en local.
 npm run build    # build prod (vite build)
 npm run lint     # eslint . (le dossier api/ est ignoré)
-npm test         # node --test tests/*.test.js (logique pure : btcplan)
+npm test         # node --test tests/*.test.js (logique pure : btcplan, dcaplan, bankbalance)
 ```
 
 ## Déploiement & sécurité
