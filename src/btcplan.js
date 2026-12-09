@@ -191,7 +191,7 @@ export const migratePlan = (plan) => {
 };
 
 // Retire les champs dérivés avant stockage (seulement pour un plan à journal).
-const bare = (p) => {
+export const bare = (p) => {
   if (!p || !Array.isArray(p.orders)) return p;
   const { pru: _pru, soldQty: _sq, months: _m, ...rest } = p;
   return rest;
