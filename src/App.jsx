@@ -12,6 +12,7 @@ import {
   zoneFor, marketOrCache, syncCycle, pockets, buyTiers, sellTiers, nextThresholds,
   newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
+import * as DP from './dcaplan.js';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
 
@@ -146,6 +147,7 @@ const TABS = [
   { id: 'personal', label: 'Mes charges perso', Icon: CheckSquare, color: '#f43f5e', light: '#c65d70' },
   { id: 'savings', label: 'Épargne', Icon: PiggyBank, color: '#06b6d4', light: '#4a95a6' },
   { id: 'crypto', label: 'Crypto', Icon: Bitcoin, color: '#fb923c', light: '#c8814f' },
+  { id: 'bourse', label: 'Bourse', Icon: LineChart, color: '#a3e635', light: '#6f9a2e' },
   { id: 'realestate', label: 'Immobilier', Icon: Building2, color: '#a78bfa', light: '#8070bd' },
   { id: 'history', label: 'Journal', Icon: HistoryIcon, color: '#e2e8f0', light: '#6b7686' },
 ];
@@ -155,7 +157,7 @@ const MODAL_TITLES = {
   exceptional: 'Dépense', reimbursement: 'Recette', pending: 'Avance',
   repay_partial: 'Remboursement', repay_savings_advance: 'Remboursement épargne',
   expense: 'Charge commune', edit_history: "Modifier l'écriture", profile: 'Mon profil',
-  btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin',
+  btc_plan: 'Plan Bitcoin', btc_order: 'Ordre Bitcoin', dca_plan: 'DCA Bourse', dca_order: 'Ordre Bourse',
 };
 // Pastille de zone du Plan Bitcoin.
 const BTC_ZONE_LABEL = { fond: 'Fond', profondes: 'Soldes profondes', soldes: 'Soldes', normal: 'Normal', cher: 'Cher', euphorie: 'Euphorie' };
@@ -923,12 +925,14 @@ export default function NexusUltimateCloud() {
         lastVL: existing?.lastVL ?? vlMap[f.id]?.vl ?? null,
         vlAt: existing?.vlAt ?? vlMap[f.id]?.at ?? null,
       };
-    }).filter(h => h.shares > 0);
+    }).filter(h => h.shares > 0 && !(acc.dcaPlan && h.fundId === acc.dcaPlan.fundId));
     const cash = parseFloat(String(portfolioDraft._cash ?? '').replace(',', '.'));
     const safeCash = isFinite(cash) ? cash : 0;
     // Sans aucune part : le compte (re)devient un compte simple dont le solde = liquidités.
+    // Avec un DCA Bourse, la ligne du fonds vient du journal et le compte reste un portefeuille.
     setSavingsAccounts(savingsAccounts.map(a => a.id === acc.id
-      ? (holdings.length
+      ? (a.dcaPlan ? DP.withHolding({ ...a, isPortfolio: true, holdings, cash: safeCash }, a.dcaPlan)
+        : holdings.length
         ? { ...a, isPortfolio: true, holdings, cash: safeCash }
         : { id: a.id, name: a.name, balance: safeCash })
       : a));
@@ -1418,6 +1422,135 @@ export default function NexusUltimateCloud() {
     setModal({ open: true, type: 'edit_history', data: item });
   };
 
+  // --- DCA BOURSE (spec 2026-12-09-dca-bourse) : règles dans src/dcaplan.js, état dans la ligne PEA (dcaPlan) ---
+  // Le journal fait foi pour les parts du fonds Bourso Monde du PEA (DP.withHolding).
+  const [stockMarket, setStockMarket] = useState(null); // { fund, index, at } live, historique jamais stocké
+  const peaAccount = savingsAccounts.find(a => a.dcaPlan) || savingsAccounts.find(a => isMoneyAccount(a) && /pea/i.test(a.name || '')) || null;
+  const dcaPlan = peaAccount?.dcaPlan || null;
+  const fetchStockMarket = async () => {
+    try {
+      const r = await fetch('/api/stock?days=7000');
+      if (!r.ok) return;
+      const m = await r.json();
+      if (!Number.isFinite(m?.fund?.price) || !Number.isFinite(m?.index?.ath)) return;
+      const market = { ...m, at: new Date().toISOString() };
+      setStockMarket(market);
+      // Dernier marché « léger » gardé dans le plan (repli hors ligne) + réarmement des paliers.
+      const lite = { fund: { price: m.fund.price, at: m.fund.at }, index: { price: m.index.price, ath: m.index.ath, athAt: m.index.athAt, drawdown: m.index.drawdown }, at: market.at };
+      setSavingsAccounts(prev => prev.map(a => (a.dcaPlan ? { ...a, dcaPlan: DP.syncCycle({ ...a.dcaPlan, market: lite }, lite.index) } : a)));
+    } catch {
+      /* repli sur dcaPlan.market */
+    }
+  };
+  useEffect(() => {
+    if (loading || !session || loadedFor !== session.user.id || !dcaPlan) return;
+    fetchStockMarket();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, loadedFor, !!dcaPlan]);
+
+  // DCA automatique : l'ordre du 11 s'inscrit tout seul dès que sa VL est publiée.
+  // Recalculé dans le setState : rejouable sans doublon (mois validé ou sauté ignoré).
+  useEffect(() => {
+    const hist = stockMarket?.fund?.history;
+    if (loading || !session || loadedFor !== session.user.id || !dcaPlan || !hist?.length) return;
+    if (!DP.autoOrders(dcaPlan, hist, btcToday).length) return;
+    setSavingsAccounts(prev => prev.map(a => {
+      if (!a.dcaPlan) return a;
+      const add = DP.autoOrders(a.dcaPlan, hist, btcToday);
+      return add.length ? DP.withHolding(a, { ...a.dcaPlan, orders: [...(a.dcaPlan.orders || []), ...add] }) : a;
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, loadedFor, dcaPlan, stockMarket]);
+
+  const dcaView = useMemo(() => {
+    if (!dcaPlan) return null;
+    const index = stockMarket?.index || dcaPlan.market?.index || null;
+    const plan = index ? DP.syncCycle(dcaPlan, index) : dcaPlan;
+    const stats = DP.dcaStats(plan.orders);
+    const holding = (peaAccount?.holdings || []).find(h => h.fundId === plan.fundId);
+    const vl = vlMap[plan.fundId]?.vl ?? holding?.lastVL ?? stockMarket?.fund?.price ?? plan.market?.fund?.price ?? 0;
+    const months = DP.dcaMonths(plan, btcToday);
+    return {
+      plan, index, stats, vl, months, streak: DP.dcaStreak(months),
+      pending: index ? DP.pendingTier(plan, index, btcToday.slice(0, 7)) : null,
+      stale: !stockMarket && !!plan.market,
+    };
+  }, [dcaPlan, stockMarket, vlMap, peaAccount, btcToday]);
+  const dcaCtx = { index: dcaView?.index || null, today: btcToday };
+  // VL du fonds à une date (dernière publiée à cette date), pour proposer le prix d'un ordre.
+  const fundVlOn = (date) => {
+    let v = null;
+    for (const x of stockMarket?.fund?.history || []) { if (x[0] <= date) v = x[1]; else break; }
+    return v;
+  };
+  const savePea = (plan) => {
+    if (peaAccount) setSavingsAccounts(prev => prev.map(a => (a.id === peaAccount.id ? DP.withHolding(a, plan) : a)));
+    else setSavingsAccounts(prev => [...prev, DP.withHolding({ id: Date.now(), name: 'PEA', isPortfolio: true, holdings: [], cash: 0 }, plan)]);
+    if (vlMap[plan.fundId] == null) fetchVLs([plan.fundId]);
+  };
+
+  const openDcaPlan = () => {
+    const steps = dcaPlan?.dcaSteps?.length ? dcaPlan.dcaSteps : [{ from: btcToday.slice(0, 7), amount: '' }];
+    setForm({ dcaSteps: steps.map((x, i) => ({ id: i + 1, from: x.from, amount: String(x.amount ?? '') })) });
+    setModal({ open: true, type: 'dca_plan', data: null });
+  };
+  const handleDcaPlanSave = () => {
+    const dcaSteps = (form.dcaSteps || []).map(x => ({ from: x.from, amount: toNum(x.amount) }))
+      .filter(x => /^\d{4}-\d{2}$/.test(x.from || '') && x.amount > 0).sort((a, b) => (a.from < b.from ? -1 : 1));
+    if (!dcaSteps.length) { setForm({ ...form, err: 'Indique ton DCA mensuel et le mois où il a commencé.' }); return; }
+    const base = dcaPlan || DP.newDcaPlan({ startMonth: dcaSteps[0].from, amount: dcaSteps[0].amount });
+    savePea({ ...base, startMonth: dcaSteps[0].from, dcaSteps });
+    setModal({ open: false, type: '', data: null });
+  };
+
+  // Ordre manuel (renfort, achat libre, ordre ancien) ou correction d'un ordre (editId).
+  const openDcaOrder = (mode, month = '') => {
+    const amount = mode === 'renfort' ? dcaView?.pending?.amount || '' : '';
+    const date = month && month !== btcToday.slice(0, 7) ? `${month}-${String(DP.EXEC_DAY).padStart(2, '0')}` : btcToday;
+    const vl = fundVlOn(date);
+    setForm({ date, month, eur: amount ? String(amount) : '', shares: amount && vl ? String(Math.round(amount / vl * 10000) / 10000) : '', fee: '', partsManual: false });
+    setModal({ open: true, type: 'dca_order', data: { mode } });
+  };
+  const openEditDcaOrder = (o) => {
+    const ps = o.parts || {};
+    setForm({ date: o.date, month: o.month || '', eur: String(o.eur), shares: String(o.shares), fee: o.fee != null ? String(o.fee) : '', partsManual: true, pDca: String(ps.dca || 0), pRenfort: String(ps.renfort || 0) });
+    setModal({ open: true, type: 'dca_order', data: { mode: 'edit', editId: o.id, auto: !!o.auto } });
+  };
+  const dcaOrderResult = () => {
+    if (!dcaPlan) return null;
+    const eur = toNum(form.eur), shares = toNum(form.shares);
+    const fee = String(form.fee ?? '').trim() === '' ? null : toNum(form.fee);
+    if (fee != null && !(fee >= 0)) return null;
+    let parts;
+    if (form.partsManual) {
+      const dca = toNum(form.pDca) || 0, renfort = toNum(form.pRenfort) || 0;
+      parts = { dca, renfort, libre: Math.round((eur - dca - renfort) * 100) / 100 };
+    }
+    const input = { date: form.date, eur, shares, price: fundVlOn(form.date), fee, parts, month: form.month || undefined };
+    const { editId } = modal.data || {};
+    return editId ? DP.updateDcaOrder(dcaPlan, editId, input) : DP.addDcaOrder(dcaPlan, input, dcaCtx);
+  };
+  const handleDcaOrderSave = () => {
+    const plan = dcaOrderResult();
+    if (!plan) { setForm({ ...form, err: 'Vérifie la date, le montant et les parts (supérieurs à 0), et la répartition (pas de part négative, somme = montant).' }); return; }
+    savePea(plan);
+    setModal({ open: false, type: '', data: null });
+  };
+  // Suppression annulable : l'ordre du DCA d'un mois rend ce mois « sauté » (pas recréé) ;
+  // l'annulation remet la ligne PEA entière, donc aussi le mois.
+  const deleteDcaOrder = (o) => {
+    const before = peaAccount;
+    const plan = DP.removeDcaOrder(before.dcaPlan, o.id);
+    if (!plan) return;
+    const after = DP.withHolding(before, plan);
+    setSavingsAccounts(prev => prev.map(a => (a.id === before.id ? after : a)));
+    clearTimeout(undoTimer.current);
+    setUndo({ label: 'Ordre supprimé', changes: [{ restore: () => setSavingsAccounts(cur => cur.map(a => (a.id === before.id ? before : a))) }], at: Date.now() });
+    undoTimer.current = setTimeout(() => setUndo(null), 5000);
+  };
+  const handleSkipTier = () => { if (dcaPlan && dcaView?.index) savePea(DP.skipTier(dcaPlan, dcaView.index)); };
+  const handleUnskip = (m) => { if (dcaPlan) savePea(DP.unskipMonth(dcaPlan, m)); };
+
   const handleArchiveHistory = (item) => {
     setHistory(history.map(h => h.id === item.id ? { ...h, isArchived: !h.isArchived } : h));
   };
@@ -1431,6 +1564,8 @@ export default function NexusUltimateCloud() {
     if (modal.type === 'realestate') { handleRealEstateSave(); return; }
     if (modal.type === 'btc_plan') { handleBtcPlanSave(); return; }
     if (modal.type === 'btc_order') { handleBtcOrderSave(); return; }
+    if (modal.type === 'dca_plan') { handleDcaPlanSave(); return; }
+    if (modal.type === 'dca_order') { handleDcaOrderSave(); return; }
     if (modal.type === 'due_date') { handleDueSave(); return; }
     // Dépense du dashboard avec des échéances saisies → dépense PROGRAMMÉE : rien ne
     // sort avant le jour J, donc pas de montant global à valider ici.
@@ -1833,6 +1968,11 @@ export default function NexusUltimateCloud() {
                         <DragHandle />
                       </div>
                     </div>
+                    {peaAccount && acc.id === peaAccount.id && (
+                      <button onClick={() => goTab('bourse')} className="mt-3 w-full py-2.5 rounded-chip border border-lime-500/30 text-[11px] font-semibold uppercase text-lime-300 hover:bg-lime-500/10 flex items-center justify-center gap-1">
+                        {dcaView?.pending ? `${dcaView.pending.tier.label} −${Math.round(dcaView.pending.dd * 100)} % : renfort conseillé` : dcaPlan ? 'Mon DCA Bourse' : 'Configurer mon DCA Bourse'} <ChevronRight size={14} />
+                      </button>
+                    )}
                     {acc.isPortfolio && ((acc.holdings || []).length > 0 || (Number(acc.cash) || 0) > 0) && (
                       <div className="mt-3 pt-3 border-t border-white/5 space-y-1.5">
                         {(acc.holdings || []).map(h => (
@@ -1913,6 +2053,318 @@ export default function NexusUltimateCloud() {
         )}
 
         {/* --- PAGE BITCOIN (sous-vue de Crypto : bilan, phase, graphe, journal) --- */}
+        {activeTab === 'bourse' && (() => {
+          const MN = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+          const mLabel = (m) => `${MN[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+          const dFmt = (d) => (d ? d.split('-').reverse().join('/') : '');
+          const pct = (n, d = 1) => (n * 100).toLocaleString('fr-FR', { maximumFractionDigits: d, minimumFractionDigits: d });
+          const shFmt = (n) => (Number(n) || 0).toLocaleString('fr-FR', { maximumFractionDigits: 4 });
+          if (!dcaView) {
+            return (
+              <div className="space-y-8 page-transition" style={pageStyle}>
+                <div className="bg-gradient-to-br from-lime-900/40 to-emerald-700/10 border border-lime-500/20 rounded-card p-8 relative overflow-hidden neon-pulse neon-pulse-lime">
+                  <div className="relative z-10 space-y-3">
+                    <h2 className="text-3xl font-black tracking-tight italic text-lime-50">Mon DCA Bourse</h2>
+                    <p className="text-sm font-semibold text-lime-100/80 leading-relaxed">Ton versement programmé sur Bourso Monde (MSCI World), suivi tout seul : chaque 11 du mois, l'ordre s'inscrit au prix réel. L'app te prévient quand le marché est en krach pour renforcer de ta poche. On ne vend jamais.</p>
+                    <button onClick={openDcaPlan} className="w-full mt-2 py-4 rounded-chip bg-lime-500 text-black text-[11px] font-black uppercase tracking-widest flex items-center justify-center gap-2"><Settings size={16} /> Configurer mon DCA</button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          const v = dcaView;
+          const s = v.stats;
+          const value = s.shares * v.vl;
+          const gain = value - s.invested;
+          const gainPct = s.invested > 0 ? gain / s.invested : null;
+          const sign = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
+          const cur = btcToday.slice(0, 7);
+          const dcaNow = DP.dcaAt(v.plan, cur);
+          const m0 = v.months[0];
+          const o0 = m0?.orders.find(o => Number(o.parts?.dca) > 0);
+          const ix = v.index;
+          const dd = ix ? Number(ix.drawdown) || 0 : null;
+          const done = v.plan.cycle?.done || [];
+          const nextTier = ix ? DP.CRASH_TIERS.find(t => t.dd > dd && !done.includes(t.dd)) : null;
+          const TIER_CLR = { 0.1: 'cyan', 0.2: 'blue', 0.3: 'violet' };
+          const TIER_STYLE = { cyan: 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300', blue: 'bg-blue-500/10 border-blue-500/30 text-blue-300', violet: 'bg-violet-500/10 border-violet-500/30 text-violet-300' };
+          const pend = v.pending;
+          const orders = [...(v.plan.orders || [])].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
+          const PART = { dca: ['DCA', 'text-lime-200 border-lime-500/30'], renfort: ['Renfort', 'text-blue-200 border-blue-500/30'], libre: ['Libre', 'text-zinc-200 border-white/15'] };
+          // Graphe de la baisse depuis le plus haut (indice, depuis 2009).
+          const ih = stockMarket?.index?.history || [];
+          const iStep = Math.max(1, Math.ceil(ih.length / 400));
+          const ddRows = ih.filter((h, i) => i % iStep === 0 || i === ih.length - 1).map(h => ({ d: h[0], dd: -Math.round(h[2] * 1000) / 10 }));
+          // Graphe des achats sur la VL du fonds, depuis un mois avant le début du DCA.
+          const fh = (stockMarket?.fund?.history || []).filter(h => h[0] >= `${v.plan.startMonth}-01` || h[0] >= orders.map(o => o.date).sort()[0]);
+          const byDate = {};
+          orders.forEach(o => { (byDate[o.date] ||= []).push(o); });
+          const fStep = Math.max(1, Math.ceil(fh.length / 300));
+          const buyRows = fh.filter((h, i) => i % fStep === 0 || i === fh.length - 1 || byDate[h[0]]).map(h => {
+            const os = byDate[h[0]] || [];
+            const e = os.reduce((t, o) => t + Number(o.eur), 0), sh = os.reduce((t, o) => t + Number(o.shares), 0);
+            return { d: h[0], vl: h[1], buy: sh > 0 ? Math.round(e / sh * 100) / 100 : null };
+          });
+          const years = [...new Set(v.months.map(m => m.month.slice(0, 4)))];
+          const ST = {
+            tenu: ['✓ Tenu', 'text-lime-300 border-lime-500/30 bg-lime-500/10'],
+            'sauté': ['Sauté', 'text-zinc-400 border-white/10'],
+            'à venir': ['Le 11', 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10'],
+            'en attente': ['En attente', 'text-amber-300 border-amber-500/30 bg-amber-500/10'],
+          };
+          return (
+            <div className="space-y-8 page-transition" style={pageStyle}>
+              {/* BILAN */}
+              <div className="bg-gradient-to-br from-lime-900/40 to-emerald-700/10 border border-lime-500/20 rounded-card p-7 relative overflow-hidden neon-pulse neon-pulse-lime">
+                <div className="relative z-10 space-y-4">
+                  <div className="flex justify-between items-start gap-3">
+                    <div>
+                      <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest mb-1">Bourso Monde · MSCI World</p>
+                      <h2 className="text-5xl font-black tracking-tighter italic text-lime-50"><Swap v={Math.round(value)}>{v.vl ? eurFmt(value) : '—'}</Swap></h2>
+                      <p className={`text-sm font-black mt-1 ${gain >= 0 ? 'text-lime-300' : 'text-red-300'}`}>{v.vl && s.invested > 0 ? `${sign(gain)}${eurFmt(Math.abs(gain))} · ${sign(gain)}${pct(Math.abs(gainPct))} %` : 'Pas encore d\'achat'}</p>
+                    </div>
+                    <button onClick={openDcaPlan} aria-label="Réglages du DCA" className="ib text-lime-300/70 hover:text-lime-100"><Settings size={18} strokeWidth={2.5} /></button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Investi</p><p className="font-bold text-zinc-100">{eurFmt(s.invested)}</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">DCA</p><p className="font-bold text-zinc-100">{eurFmt(dcaNow)} / mois</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Parts</p><p className="font-bold text-zinc-200">{shFmt(s.shares)}</p></div>
+                    <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Prix moyen</p><p className="font-bold text-zinc-200">{s.pru > 0 ? `${s.pru.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €` : '—'}</p>{v.vl > 0 && <p className="text-[11px] font-semibold text-zinc-400">VL du jour {v.vl.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €</p>}</div>
+                    <div className="col-span-2"><p className="text-[11px] font-semibold uppercase text-zinc-400">Frais</p><p className="font-bold text-zinc-200">{s.feesKnown > 0 ? `${s.fees.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} € · saisis sur ${s.feesKnown} ordre${s.feesKnown > 1 ? 's' : ''} sur ${orders.length}` : 'Non renseignés (souvent 0 € sur Bourso Monde)'}</p></div>
+                  </div>
+                </div>
+              </div>
+
+              {/* CE MOIS-CI */}
+              <div className="bg-zinc-900/30 border border-lime-500/20 rounded-card p-6 space-y-4">
+                <div className="flex justify-between items-center gap-3">
+                  <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest">Ce mois-ci</p>
+                  {v.streak > 1 && <span className="px-2.5 py-1 rounded-full bg-lime-500/15 text-[11px] font-semibold text-lime-200">{v.streak} mois d'affilée</span>}
+                </div>
+                {m0?.status === 'tenu' && o0 ? (
+                  <div className="space-y-1">
+                    <p className="flex items-center gap-2 text-xl font-black italic text-lime-50"><Check size={18} strokeWidth={3} className="text-lime-300" /> DCA du {dFmt(o0.date)} enregistré</p>
+                    <p className="text-sm font-semibold text-zinc-300">{eurFmt(o0.eur)} · {shFmt(o0.shares)} part{o0.shares >= 2 ? 's' : ''} à {Number(o0.price).toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €{o0.auto ? ' · ajouté automatiquement' : ''}</p>
+                  </div>
+                ) : m0?.status === 'à venir' ? (
+                  <div className="space-y-1">
+                    <p className="text-xl font-black italic text-lime-50">Ton DCA de {eurFmt(dcaNow)} passe le {DP.EXEC_DAY} {MN[Number(cur.slice(5)) - 1]}</p>
+                    <p className="text-sm font-semibold text-zinc-400">Prélevé le 10, exécuté dans la nuit : l'ordre s'ajoutera ici tout seul, au prix réel.</p>
+                  </div>
+                ) : m0?.status === 'en attente' ? (
+                  <div className="space-y-1">
+                    <p className="text-xl font-black italic text-lime-50">DCA du {DP.EXEC_DAY} en attente de sa VL</p>
+                    <p className="text-sm font-semibold text-zinc-400">Il s'inscrira dès que Boursorama publie la valeur du jour. Sinon, saisis-le avec « + Ordre ».</p>
+                  </div>
+                ) : m0?.status === 'sauté' ? (
+                  <p className="text-sm font-semibold text-zinc-300">Mois sauté : pas de DCA enregistré en {mLabel(cur)}.</p>
+                ) : null}
+                {m0 && (m0.renfort > 0 || m0.libre > 0) && <p className="text-sm font-semibold text-zinc-300">+ {m0.renfort > 0 ? `${eurFmt(m0.renfort)} de renfort` : ''}{m0.renfort > 0 && m0.libre > 0 ? ' · ' : ''}{m0.libre > 0 ? `${eurFmt(m0.libre)} en plus` : ''} ce mois-ci, bien joué.</p>}
+
+                {pend ? (
+                  <div className={`rounded-tile p-5 space-y-3 border ${TIER_STYLE[TIER_CLR[pend.tier.dd]]}`}>
+                    <p className="text-[11px] font-semibold uppercase tracking-widest">{pend.tier.label} · −{pct(pend.dd, 0)} %</p>
+                    <p className="text-2xl font-black italic leading-tight text-zinc-50">Renforce de {eurFmt(pend.amount)}</p>
+                    <p className="text-xs font-semibold text-zinc-300 leading-relaxed">Le MSCI World est {pct(pend.dd, 0)} % sous son plus haut du {dFmt(ix.athAt)}. Ces baisses ont toutes fini par être rattrapées : c'est là que le DCA fait sa performance. Ta stratégie dit d'ajouter {pend.tier.months} mois de DCA, de ta poche, en un ordre ponctuel sur Bourso Monde.</p>
+                    <button onClick={() => openDcaOrder('renfort')} className="w-full py-3.5 rounded-chip bg-lime-500 text-black text-[11px] font-black uppercase tracking-widest">C'est fait : j'ai renforcé</button>
+                    <button onClick={handleSkipTier} className="w-full py-2.5 rounded-chip border border-white/10 text-[11px] font-semibold uppercase text-zinc-300">Passer ce palier</button>
+                  </div>
+                ) : ix ? (
+                  <p className="text-sm font-semibold text-zinc-400">Marché à −{pct(dd)} % de son plus haut : rien à faire, ton DCA tourne tout seul.</p>
+                ) : null}
+
+                <button onClick={() => openDcaOrder('libre')} className="w-full py-3 rounded-chip border border-white/10 text-[11px] font-semibold uppercase text-zinc-300 hover:bg-white/5">+ Ordre (renfort, achat en plus, ordre ancien)</button>
+                {v.stale && v.plan.market?.at && <p className="text-[11px] font-semibold text-zinc-500">Données du {new Date(v.plan.market.at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}</p>}
+              </div>
+
+              {/* LE MARCHÉ */}
+              <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-5">
+                <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest">Le marché</p>
+                {ix ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Baisse</p><p className="text-sm font-black text-zinc-100">−{pct(dd)} %</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Indice</p><p className="text-sm font-black text-zinc-100">{Number(ix.price).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Plus haut</p><p className="text-sm font-black text-zinc-100">{Number(ix.ath).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €</p><p className="text-[11px] font-semibold text-zinc-500">{dFmt(ix.athAt)}</p></div>
+                    </div>
+                    {/* Règle des paliers : 0 → −40 %, repère du jour */}
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <div className="h-3 rounded-full overflow-hidden flex">
+                          <div className="h-full bg-lime-500/70" style={{ width: '25%' }} />
+                          <div className="h-full bg-cyan-500/70" style={{ width: '25%' }} />
+                          <div className="h-full bg-blue-500/70" style={{ width: '25%' }} />
+                          <div className="h-full bg-violet-500/70 flex-1" />
+                        </div>
+                        <div className="absolute -top-1 -bottom-1 w-1 -translate-x-1/2 rounded-full bg-zinc-50 shadow-[0_1px_4px_rgba(0,0,0,0.5)]" style={{ left: `${Math.min(100, dd / 0.4 * 100)}%` }} />
+                      </div>
+                      <div className="flex justify-between text-[11px] font-semibold text-zinc-500"><span>0 %</span><span>−10 %</span><span>−20 %</span><span>−30 %</span><span>−40 %</span></div>
+                    </div>
+                    <div className="space-y-1.5">
+                      {DP.CRASH_TIERS.map(t => {
+                        const reached = dd >= t.dd, isDone = done.includes(t.dd);
+                        return (
+                          <div key={t.dd} className={`flex justify-between items-center gap-2 px-3 py-2 rounded-chip border text-xs font-semibold ${reached ? TIER_STYLE[TIER_CLR[t.dd]] : 'border-white/5 text-zinc-400'}`}>
+                            <span className="w-24 shrink-0">{t.label}</span>
+                            <span className="flex-1 text-right">−{pct(t.dd, 0)} % · indice {Math.round(ix.ath * (1 - t.dd)).toLocaleString('fr-FR')} €</span>
+                            <span className="w-28 shrink-0 text-right">{isDone ? '✓ fait ce cycle' : `+${t.months} mois de DCA`}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {nextTier && <p className="text-sm font-semibold text-zinc-300">Prochain palier : {nextTier.label} à −{pct(nextTier.dd, 0)} %, encore {pct(nextTier.dd - dd, 0)} points de baisse.</p>}
+                    {ddRows.length > 1 && (
+                      <div data-no-swipe className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">La baisse depuis le plus haut, depuis 2009</p>
+                        <div className="h-52 -ml-3 touch-none">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart data={ddRows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                              <XAxis dataKey="d" tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={d => d.slice(0, 4)} minTickGap={40} axisLine={false} tickLine={false} />
+                              <YAxis tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={n => `${n} %`} width={44} axisLine={false} tickLine={false} domain={[-40, 0]} allowDataOverflow />
+                              <Tooltip content={({ active, payload }) => {
+                                if (!active || !payload?.length) return null;
+                                const r = payload[0].payload;
+                                return (
+                                  <div className="bg-zinc-950/95 border border-white/10 rounded-chip px-3 py-2 text-xs font-semibold space-y-0.5">
+                                    <p className="text-zinc-400">{dFmt(r.d)}</p>
+                                    <p className="text-zinc-100">{r.dd === 0 ? 'Plus haut historique' : `${r.dd.toLocaleString('fr-FR')} % sous le plus haut`}</p>
+                                  </div>
+                                );
+                              }} />
+                              <ReferenceLine y={-10} stroke="#06b6d4" strokeDasharray="3 4" />
+                              <ReferenceLine y={-20} stroke="#3b82f6" strokeDasharray="3 4" />
+                              <ReferenceLine y={-30} stroke="#8b5cf6" strokeDasharray="3 4" />
+                              <Area dataKey="dd" stroke="#a3e635" strokeWidth={1.5} fill="#a3e635" fillOpacity={0.15} isAnimationActive={false} />
+                            </AreaChart>
+                          </ResponsiveContainer>
+                        </div>
+                        <p className="text-[11px] font-semibold text-zinc-500">Lignes : −10 % correction, −20 % krach, −30 % krach majeur. Creux passés : 2011, 2015-16, 2018, 2020, 2022, 2025.</p>
+                      </div>
+                    )}
+                    <details className="group bg-black/30 rounded-tile p-4">
+                      <summary className="cursor-pointer list-none flex justify-between items-center text-[11px] font-semibold uppercase tracking-widest text-lime-300">Comment on calcule <ChevronRight size={14} className="transition-transform group-open:rotate-90" /></summary>
+                      <div className="pt-3 space-y-2 text-xs font-semibold text-zinc-300 leading-relaxed">
+                        <p><b className="text-zinc-100">Les données.</b> VL quotidiennes de Bourso Monde et cours de l'ETF Amundi MSCI World (CW8, en euros, depuis 2009), via Yahoo Finance, mis en cache 6 h. La valeur affichée de ton PEA reste celle de Boursorama, comme dans Épargne.</p>
+                        <p><b className="text-zinc-100">La baisse</b> = 1 − cours du jour ÷ plus haut historique de l'indice.{ix ? ` Aujourd'hui : 1 − ${Number(ix.price).toLocaleString('fr-FR')} ÷ ${Number(ix.ath).toLocaleString('fr-FR')} = ${pct(dd)} %.` : ''}</p>
+                        <p><b className="text-zinc-100">Les paliers.</b> −10 % : 1 mois de DCA en plus ; −20 % : 2 mois ; −30 % : 3 mois, de ta poche. Si plusieurs paliers sont franchis d'un coup, seul le plus profond est conseillé, et il compte pour les autres. Un nouveau plus haut les réarme.</p>
+                        <p><b className="text-zinc-100">Pourquoi ces seuils.</b> Testés sur 150 départs de 5 ans et 90 de 10 ans depuis 2009 : chaque renfort a battu le fait de garder l'argent de côté, et −10 / −20 / −30 % a donné le meilleur résultat (≈ +540 € sur 10 ans pour 550 € de renforts, en médiane).</p>
+                        <p className="text-zinc-500">Des repères tirés du passé, pas des prédictions. On ne vend jamais.</p>
+                      </div>
+                    </details>
+                  </>
+                ) : <p className="text-sm text-zinc-400 font-medium">Marché indisponible hors connexion.</p>}
+              </div>
+
+              {/* TES ACHATS SUR LA VL */}
+              <div data-no-swipe className="bg-zinc-900/30 border border-white/5 rounded-card p-5 space-y-3">
+                <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest">Tes achats sur la VL</p>
+                {buyRows.length > 1 ? (
+                  <>
+                    <div className="h-56 -ml-3 touch-none">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={buyRows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                          <XAxis dataKey="d" tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={d => `${d.slice(5, 7)}/${d.slice(2, 4)}`} minTickGap={40} axisLine={false} tickLine={false} />
+                          <YAxis tick={{ fontSize: 11, fill: '#71717a' }} width={38} axisLine={false} tickLine={false} domain={['auto', 'auto']} />
+                          <Tooltip content={({ active, payload }) => {
+                            if (!active || !payload?.length) return null;
+                            const r = payload[0].payload;
+                            return (
+                              <div className="bg-zinc-950/95 border border-white/10 rounded-chip px-3 py-2 text-xs font-semibold space-y-0.5">
+                                <p className="text-zinc-400">{dFmt(r.d)}</p>
+                                <p className="text-zinc-100">VL {r.vl.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €</p>
+                                {r.buy != null && <p className="text-lime-300">Achat à {r.buy.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €</p>}
+                              </div>
+                            );
+                          }} />
+                          {s.pru > 0 && <ReferenceLine y={Math.round(s.pru * 100) / 100} ifOverflow="extendDomain" stroke="#a3e635" strokeDasharray="5 4" label={{ value: 'Prix moyen', position: 'insideTopLeft', fill: '#a3e635', fontSize: 11 }} />}
+                          <Line type="monotone" dataKey="vl" stroke="#e4e4e7" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                          <Line dataKey="buy" stroke="none" dot={{ r: 4, fill: '#a3e635', stroke: '#1a2e05', strokeWidth: 1 }} activeDot={false} isAnimationActive={false} connectNulls={false} />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-zinc-400">
+                      <span><span className="text-zinc-200">━</span> VL Bourso Monde</span>
+                      <span><span className="text-lime-400">●</span> tes achats</span>
+                      <span><span className="text-lime-400">- -</span> prix moyen</span>
+                    </div>
+                  </>
+                ) : <p className="text-sm text-zinc-400 font-medium">Le graphe apparaît dès le premier achat (et en ligne).</p>}
+              </div>
+
+              {/* HISTORIQUE DU DCA */}
+              <div className="space-y-3">
+                <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest pl-2">Historique du DCA</p>
+                {years.map((y, yi) => {
+                  const ms = v.months.filter(m => m.month.startsWith(y));
+                  const kept = ms.filter(m => m.status === 'tenu').length;
+                  return (
+                    <details key={y} open={yi === 0} className="group bg-zinc-900/30 border border-white/5 rounded-tile">
+                      <summary className="px-4 py-3 flex justify-between items-center gap-3 cursor-pointer list-none">
+                        <span className="flex items-center gap-2"><ChevronRight size={14} className="text-zinc-500 transition-transform group-open:rotate-90" /><span className="text-sm font-bold text-zinc-200">{y}</span></span>
+                        <span className="text-[11px] font-semibold text-zinc-400">{kept} / {ms.length} mois · {eurFmt(ms.reduce((t, m) => t + m.eur, 0))}</span>
+                      </summary>
+                      <div className="px-3 pb-3 space-y-1.5">
+                        {ms.map(m => (
+                          <div key={m.month} className="flex justify-between items-center gap-2 px-3 py-2 rounded-chip bg-black/20">
+                            <span className="text-sm font-semibold text-zinc-200 capitalize w-20 shrink-0">{MN[Number(m.month.slice(5)) - 1]}</span>
+                            <span className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${ST[m.status][1]}`}>{ST[m.status][0]}</span>
+                            <span className="flex-1 text-right text-xs font-semibold text-zinc-300">{m.eur > 0 ? eurFmt(m.eur) : ''}{m.renfort > 0 ? ' · renfort' : ''}</span>
+                            {m.status === 'sauté'
+                              ? <button onClick={() => handleUnskip(m.month)} className="text-[11px] font-semibold uppercase text-lime-300 px-2">Réactiver</button>
+                              : <button aria-label={`Saisir un ordre pour ${mLabel(m.month)}`} onClick={() => openDcaOrder('libre', m.month)} className="ib text-zinc-500 hover:text-lime-300"><Plus size={14} /></button>}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+
+              {/* JOURNAL */}
+              <div className="space-y-3">
+                <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest pl-2">Journal des ordres</p>
+                {orders.length === 0 ? (
+                  <p className="text-sm text-zinc-400 font-medium pl-2">Aucun ordre pour l'instant : ton DCA s'inscrira tout seul le 11.</p>
+                ) : (() => {
+                  const groups = [];
+                  orders.forEach(o => { const k = o.date.slice(0, 7); const g = groups[groups.length - 1]; if (g && g.k === k) g.list.push(o); else groups.push({ k, list: [o] }); });
+                  return groups.map(g => (
+                    <details key={g.k} className="group bg-zinc-900/30 border border-white/5 rounded-tile">
+                      <summary className="px-4 py-3 flex justify-between items-center gap-3 cursor-pointer list-none">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <ChevronRight size={14} className="text-zinc-500 shrink-0 transition-transform group-open:rotate-90" />
+                          <span className="text-sm font-bold text-zinc-200 capitalize">{mLabel(g.k)}</span>
+                          <span className="text-[11px] font-semibold text-zinc-500">{g.list.length} ordre{g.list.length > 1 ? 's' : ''}</span>
+                        </span>
+                        <span className="text-[11px] font-semibold text-zinc-200 shrink-0">{eurFmt(g.list.reduce((t, o) => t + Number(o.eur), 0))}</span>
+                      </summary>
+                      <div className="px-2 pb-2 space-y-2">
+                        {g.list.map(o => (
+                          <div key={o.id} className="bg-black/20 rounded-chip px-3 py-2.5 flex justify-between items-center gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <p className="text-sm font-bold text-zinc-100">{eurFmt(o.eur)}{o.auto && <span className="ml-2 px-2 py-0.5 rounded-full border border-lime-500/30 text-[11px] font-semibold text-lime-300">auto</span>}</p>
+                              <p className="text-[11px] font-semibold text-zinc-500">{dFmt(o.date)} · {shFmt(o.shares)} part{o.shares >= 2 ? 's' : ''} à {Number(o.price).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €{o.fee != null ? ` · frais ${Number(o.fee).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} €` : ''}{o.month !== o.date.slice(0, 7) ? ` · compte pour ${mLabel(o.month)}` : ''}</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(PART).filter(([k]) => Number(o.parts?.[k]) > 0).map(([k, [lbl, cls]]) => (
+                                  <span key={k} className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${cls}`}>{lbl} {eurFmt(o.parts[k])}</span>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <button aria-label="Modifier l'ordre" onClick={() => openEditDcaOrder(o)} className="ib text-zinc-500 hover:text-lime-300"><Pencil size={13} /></button>
+                              <button aria-label="Supprimer l'ordre" onClick={() => deleteDcaOrder(o)} className="ib text-zinc-500 hover:text-red-500"><Trash2 size={13} /></button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ));
+                })()}
+              </div>
+            </div>
+          );
+        })()}
+
         {activeTab === 'crypto' && cryptoView === 'btc' && btcAsset?.plan && btcView && (() => {
           const v = btcView;
           const s = v.stats;
@@ -3166,7 +3618,7 @@ export default function NexusUltimateCloud() {
                   );
                 })()}
 
-                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && !form.targetPending && (
+                {modal.type !== 'due_date' && modal.type !== 'repay_partial' && modal.type !== 'repay_savings_advance' && modal.type !== 'savings_transaction' && modal.type !== 'portfolio' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && !form.targetPending && (
                   <div className="space-y-6">
                     {modal.type === 'expense' && (
                       <div className="flex gap-2 bg-black/50 p-1 rounded-chip">
@@ -3202,6 +3654,19 @@ export default function NexusUltimateCloud() {
                     {BOURSO_FUNDS.map(f => {
                       const shares = parseFloat(String(portfolioDraft[f.id] ?? '').replace(',', '.')) || 0;
                       const vl = vlMap[f.id]?.vl ?? null;
+                      const managed = modal.data?.dcaPlan && f.id === modal.data.dcaPlan.fundId;
+                      if (managed) {
+                        const sh = DP.dcaStats(modal.data.dcaPlan.orders).shares;
+                        return (
+                          <div key={f.id} className="bg-lime-500/10 border border-lime-500/20 rounded-chip p-4 space-y-1">
+                            <div className="flex justify-between items-baseline gap-2">
+                              <span className="text-sm font-black italic uppercase text-zinc-200 leading-tight">{f.name}</span>
+                              <span className="text-sm font-black italic text-lime-300 whitespace-nowrap">{vl ? Math.round(sh * vl).toLocaleString() + '€' : '—'}</span>
+                            </div>
+                            <p className="text-xs font-semibold text-lime-200/80">{sh.toLocaleString('fr-FR', { maximumFractionDigits: 4 })} parts · gérées par ton journal DCA (onglet Bourse)</p>
+                          </div>
+                        );
+                      }
                       return (
                         <div key={f.id} className="bg-black/40 border border-white/10 rounded-chip p-4 space-y-2">
                           <div className="flex justify-between items-baseline gap-2">
@@ -3242,6 +3707,97 @@ export default function NexusUltimateCloud() {
                   </div>
                 )}
 
+                {modal.type === 'dca_plan' && (() => {
+                  const held = !dcaPlan ? (peaAccount?.holdings || []).find(h => h.fundId === DP.FUND_ID) : null;
+                  return (
+                    <div className="space-y-5">
+                      {held && Number(held.shares) > 0 && (
+                        <p className="text-xs font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-tile p-4 leading-snug">Ton PEA a déjà {Number(held.shares).toLocaleString('fr-FR', { maximumFractionDigits: 4 })} parts de Bourso Monde. À partir de maintenant, c'est ton journal qui fait foi : saisis les achats d'avant ton DCA avec « + Ordre » (date ancienne), sinon ces parts seront remplacées par celles du journal.</p>
+                      )}
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-lime-400 pl-4">Versement programmé (et ses augmentations)</p>
+                        {(form.dcaSteps || []).map(x => (
+                          <div key={x.id} className="flex items-center gap-2">
+                            <input type="month" aria-label="À partir de" value={x.from || ''} onChange={e => setForm({ ...form, err: '', dcaSteps: form.dcaSteps.map(y => (y.id === x.id ? { ...y, from: e.target.value } : y)) })} className="flex-1 min-w-0 bg-black/40 border border-white/10 rounded-chip px-3 py-3 font-bold outline-none focus:border-lime-500 text-white [color-scheme:dark]" />
+                            <input type="text" inputMode="decimal" aria-label="Montant mensuel" placeholder="€ / mois" value={x.amount} onChange={e => setForm({ ...form, err: '', dcaSteps: form.dcaSteps.map(y => (y.id === x.id ? { ...y, amount: e.target.value } : y)) })} className="w-28 bg-black/40 border border-white/10 rounded-chip px-3 py-3 font-bold text-right outline-none focus:border-lime-500 text-white" />
+                            {form.dcaSteps.length > 1 && <button type="button" aria-label="Retirer ce palier" onClick={() => setForm({ ...form, dcaSteps: form.dcaSteps.filter(y => y.id !== x.id) })} className="ib text-zinc-500 hover:text-red-500"><X size={16} /></button>}
+                          </div>
+                        ))}
+                        <button type="button" onClick={() => setForm({ ...form, dcaSteps: [...(form.dcaSteps || []), { id: Date.now(), from: btcToday.slice(0, 7), amount: '' }] })} className="w-full py-3 rounded-chip border border-dashed border-lime-500/40 text-lime-400 text-[11px] font-semibold uppercase">+ J'augmente mon DCA</button>
+                        <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">La 1re ligne = le mois de ton premier versement. Chaque ligne = « à partir de ce mois, X € par mois ».</p>
+                      </div>
+                      <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-1 text-xs font-semibold text-zinc-300 leading-relaxed">
+                        <p className="text-[11px] uppercase tracking-widest text-lime-400">Ce qui se fait tout seul</p>
+                        <p>Chaque mois, dès que la VL du {DP.EXEC_DAY} (ou du jour ouvré suivant) est publiée, l'ordre s'ajoute au journal au prix réel, y compris pour les mois passés depuis le début. Tu peux le corriger avec ton relevé Boursorama ou le supprimer (mois sauté).</p>
+                        <p>Les parts de Bourso Monde de ton PEA suivent le journal : la valeur dans Épargne se met à jour seule.</p>
+                      </div>
+                      {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
+                    </div>
+                  );
+                })()}
+                {modal.type === 'dca_order' && (() => {
+                  const eurN = toNum(form.eur), shN = toNum(form.shares);
+                  const vlDay = fundVlOn(form.date || btcToday);
+                  const pend = dcaView?.pending;
+                  const autoParts = (form.date || '').slice(0, 7) === btcToday.slice(0, 7) && pend ? { dca: 0, renfort: eurN, libre: 0 } : { dca: 0, renfort: 0, libre: eurN };
+                  const parts = form.partsManual
+                    ? { dca: toNum(form.pDca) || 0, renfort: toNum(form.pRenfort) || 0, libre: Math.round((eurN - (toNum(form.pDca) || 0) - (toNum(form.pRenfort) || 0)) * 100) / 100 }
+                    : autoParts;
+                  const field = (k, lbl, mode = 'decimal') => (
+                    <div key={k} className="space-y-2">
+                      <p className="text-[11px] font-semibold uppercase text-lime-400 pl-4">{lbl}</p>
+                      <input type="text" inputMode={mode} value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-lime-500 text-white" />
+                    </div>
+                  );
+                  return (
+                    <div className="space-y-5">
+                      {modal.data?.auto && <p className="text-xs font-semibold text-lime-200 bg-lime-500/10 border border-lime-500/20 rounded-tile p-4 leading-snug">Ordre ajouté automatiquement au prix de la VL. Recopie les vrais chiffres de ton relevé : une fois enregistré, il ne sera plus jamais recalculé.</p>}
+                      <div className="bg-lime-500/10 border border-lime-500/20 rounded-tile p-4 space-y-1 text-xs text-lime-100/90 font-semibold leading-snug">
+                        <p className="text-[11px] uppercase tracking-widest text-lime-400">Où trouver ces chiffres</p>
+                        <p>Boursorama → ton PEA → <b>Mouvements</b> : touche l'achat de Bourso Monde. Tu y trouves le <b>montant</b>, le <b>nombre de parts</b>, le <b>cours</b> (VL) et les <b>frais</b>.</p>
+                      </div>
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-lime-400 pl-4">Date d'exécution</p>
+                        <input type="date" max={btcToday} value={form.date || ''} onChange={e => setForm({ ...form, date: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-lime-500 text-white [color-scheme:dark]" />
+                      </div>
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold uppercase text-lime-400 pl-4">Compte pour le mois de</p>
+                        <input type="month" max={btcToday.slice(0, 7)} value={form.month || (form.date || '').slice(0, 7)} onChange={e => setForm({ ...form, month: e.target.value, err: '' })} className="w-full bg-black/40 border border-white/10 rounded-chip px-5 py-4 font-bold outline-none focus:border-lime-500 text-white [color-scheme:dark]" />
+                      </div>
+                      {field('eur', 'Montant investi (€)')}
+                      <div className="space-y-2">
+                        {field('shares', 'Parts reçues')}
+                        {vlDay && eurN > 0 && <button type="button" onClick={() => setForm({ ...form, shares: String(Math.round(eurN / vlDay * 10000) / 10000), err: '' })} className="text-[11px] font-semibold text-lime-300 pl-4">VL du {(form.date || '').split('-').reverse().join('/')} : {vlDay.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € → {(Math.round(eurN / vlDay * 10000) / 10000).toLocaleString('fr-FR')} parts (toucher pour remplir)</button>}
+                      </div>
+                      {field('fee', 'Frais (€, facultatif)')}
+                      {eurN > 0 && shN > 0 && (
+                        <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-2">
+                          <div className="flex justify-between items-center">
+                            <p className="text-[11px] font-semibold uppercase text-zinc-500">Répartition {form.partsManual ? '(modifiée)' : '(automatique)'}</p>
+                            {!form.partsManual && <button type="button" onClick={() => setForm({ ...form, partsManual: true, pDca: String(parts.dca), pRenfort: String(parts.renfort) })} className="text-[11px] font-semibold uppercase text-lime-300">Modifier</button>}
+                          </div>
+                          {form.partsManual ? (
+                            <div className="space-y-2">
+                              {[['pDca', 'DCA du mois'], ['pRenfort', 'Renfort krach']].map(([k, lbl]) => (
+                                <div key={k} className="flex items-center justify-between gap-3">
+                                  <span className="text-sm font-semibold text-zinc-300">{lbl}</span>
+                                  <input type="text" inputMode="decimal" aria-label={lbl} value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value, err: '' })} className="w-28 bg-black/40 border border-white/10 rounded-chip px-3 py-2 font-bold text-right outline-none focus:border-lime-500 text-white" />
+                                </div>
+                              ))}
+                              <div className="flex justify-between text-sm font-semibold"><span className="text-zinc-300">En plus (libre)</span><span className={parts.libre < 0 ? 'text-red-400' : 'text-zinc-100'}>{eurFmt(parts.libre)}</span></div>
+                            </div>
+                          ) : (
+                            Object.entries(parts).filter(([, x]) => x > 0).map(([k, x]) => (
+                              <div key={k} className="flex justify-between text-sm font-semibold"><span className="text-zinc-300">{k === 'dca' ? 'DCA du mois' : k === 'renfort' ? `Renfort${pend ? ` (${pend.tier.label})` : ''}` : 'En plus (libre)'}</span><span className="text-zinc-100">{eurFmt(x)}</span></div>
+                            ))
+                          )}
+                          <p className="text-xs font-semibold text-zinc-400">Prix payé : {(eurN / shN).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € la part.</p>
+                        </div>
+                      )}
+                      {form.err && <p className="text-sm font-bold text-red-400 pl-2">{form.err}</p>}
+                    </div>
+                  );
+                })()}
                 {modal.type === 'btc_plan' && (() => {
                   const market = btcMarket || btcAsset?.plan?.market || null;
                   const existing = btcAsset?.plan ? derivePlan(migratePlan(btcAsset.plan)) : null;
@@ -3509,7 +4065,7 @@ export default function NexusUltimateCloud() {
                   </div>
                 )}
 
-                {modal.type !== 'portfolio' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'rename_savings' && modal.type !== 'due_date' && !(modal.type === 'exceptional' && dueDraft.length > 0) && (
+                {modal.type !== 'portfolio' && modal.type !== 'btc_plan' && modal.type !== 'btc_order' && modal.type !== 'dca_plan' && modal.type !== 'dca_order' && modal.type !== 'add_crypto' && modal.type !== 'edit_crypto' && modal.type !== 'rename_savings' && modal.type !== 'due_date' && !(modal.type === 'exceptional' && dueDraft.length > 0) && (
                   <div className="relative flex items-center gap-3">
                     <input type="text" inputMode="decimal" autoComplete="off" aria-label="Montant en euros" aria-invalid={!!formError} aria-describedby={formError ? 'amount-error' : undefined} className={`w-full bg-black/50 border rounded-chip p-6 outline-none focus:border-emerald-500 text-5xl font-black text-white text-center ${formError ? 'border-red-500/60' : 'border-white/10'}`} placeholder="0,00" value={form.amount} onChange={e => { setFormError(''); setForm({ ...form, amount: e.target.value }); }} />
                     {(modal.type === 'repay_partial' || modal.type === 'repay_savings_advance') && (
@@ -3552,6 +4108,10 @@ export default function NexusUltimateCloud() {
                   <button type="button" onClick={handleRealEstateSave} className="w-full py-6 rounded-tile bg-violet-600 font-black text-xl uppercase shadow-xl">Enregistrer</button>
                 ) : modal.type === 'btc_plan' ? (
                   <button type="button" onClick={handleBtcPlanSave} className="w-full py-6 rounded-tile bg-orange-600 font-black text-xl uppercase shadow-xl">Enregistrer le plan</button>
+                ) : modal.type === 'dca_plan' ? (
+                  <button type="button" onClick={handleDcaPlanSave} className="w-full py-6 rounded-tile bg-lime-600 font-black text-xl uppercase shadow-xl">Enregistrer</button>
+                ) : modal.type === 'dca_order' ? (
+                  <button type="button" onClick={handleDcaOrderSave} className="w-full py-6 rounded-tile bg-lime-600 font-black text-xl uppercase shadow-xl">{modal.data?.editId ? 'Enregistrer' : "Valider l'achat"}</button>
                 ) : modal.type === 'btc_order' ? (
                   <button type="button" onClick={handleBtcOrderSave} className="w-full py-6 rounded-tile bg-orange-600 font-black text-xl uppercase shadow-xl">{modal.data?.editId ? 'Enregistrer' : modal.data?.mode === 'pause' ? 'Valider la pause' : form.side === 'sell' ? 'Valider la vente' : "Valider l'achat"}</button>
                 ) : (
