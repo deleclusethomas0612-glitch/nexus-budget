@@ -10,7 +10,7 @@ import { supabase } from './supabase';
 import * as AV from './assurancevie';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
-  zoneFor, marketOrCache, syncCycle, pockets, buyTiers, sellTiers, nextThresholds,
+  zoneFor, marketOrCache, syncCycle, pockets, sellTiers, nextThresholds,
   newPlan, updatePlan, keptStats, migratePlan, derivePlan, ordersStats, addOrder, updateOrder, removeOrder, verdict, bare, orderFee, currentAdvice, categorize, monthHistory, dcaStreak,
 } from './btcplan';
 import * as DP from './dcaplan.js';
@@ -1136,7 +1136,8 @@ export default function NexusUltimateCloud() {
     if (!dcaSteps.length) { setForm({ ...form, err: 'Indique ton DCA mensuel et le mois où il commence.' }); return; }
     const startMonth = /^\d{4}-\d{2}$/.test(form.startMonth || '') ? form.startMonth : null;
     const dcaBase = [...dcaSteps].sort((a, b) => (a.from < b.from ? -1 : 1)).pop().amount;
-    const buyDone = form.buyDone || [], sellDone = form.sellDone || [];
+    // Renforts : plus de case à cocher, ils se déduisent des ordres (btcplan.buyTiers) ; on garde le stocké tel quel.
+    const buyDone = btcAsset.plan?.cycle?.buyDone || [], sellDone = form.sellDone || [];
     const p = btcAsset.plan;
     // Jamais l'historique du graphe en base : marché « léger » seulement.
     const { history: _h, ...lite } = btcMarket || p?.market || {};
@@ -4444,8 +4445,7 @@ export default function NexusUltimateCloud() {
                   const qty = existing ? ordersStats(existing.orders).qty : 0;
                   const base = existing || migratePlan(newPlan({ dcaBase: 0, reserve: 0 }, 0, market));
                   const preview = { ...derivePlan(base), reserve: (toNum(form.reserveEur) || 0) + (toNum(form.reserveEurc) || 0), cycle: { ...base.cycle, buyBase: null } };
-                  const bDone = form.buyDone || [], sDone = form.sellDone || [];
-                  const bt = market ? buyTiers(preview, market).filter(t => t.reached || bDone.includes(t.dd)) : [];
+                  const sDone = form.sellDone || [];
                   const st = market ? sellTiers(preview, qty, market).filter(t => t.reached || sDone.includes(t.mult)) : [];
                   const toggle = (key, val) => {
                     const cur = form[key] || [];
@@ -4487,12 +4487,11 @@ export default function NexusUltimateCloud() {
                         </div>
                         <p className="text-[11px] font-semibold text-zinc-500 pl-4 leading-snug">Les euros viennent des mois en pause ou réduits, l'EURC de tes ventes. Cale ces deux montants sur ton compte Coinbase : ils font foi à partir d'aujourd'hui. Un renfort puise d'abord l'EURC, puis les euros.</p>
                       </div>
-                      {(bt.length > 0 || st.length > 0) && (
+                      {st.length > 0 && (
                         <div className="space-y-2">
-                          <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Paliers déjà franchis</p>
-                          <p className="text-xs text-zinc-400 font-semibold pl-4 leading-snug">Coche ceux que tu as déjà faits ou que tu choisis de sauter. Les autres s'afficheront comme alertes.</p>
-                          {[...bt.map(t => ({ key: 'buyDone', val: t.dd, label: `Renfort −${Math.round(t.dd * 100)} % (${eurFmt(t.price)})` })),
-                            ...st.map(t => ({ key: 'sellDone', val: t.mult, label: `Profit ×${t.mult} PRU (${eurFmt(t.price)})` }))].map(({ key, val, label }) => {
+                          <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">Prises de profit déjà faites</p>
+                          <p className="text-xs text-zinc-400 font-semibold pl-4 leading-snug">Coche celles que tu as déjà faites ou que tu choisis de sauter. Les renforts, eux, se déduisent de tes ordres : proposés quand le palier est atteint, faits dès qu'un ordre les porte.</p>
+                          {st.map(t => ({ key: 'sellDone', val: t.mult, label: `Profit ×${t.mult} PRU (${eurFmt(t.price)})` })).map(({ key, val, label }) => {
                             const on = (form[key] || []).includes(val);
                             return (
                               <button type="button" key={`${key}-${val}`} onClick={() => toggle(key, val)} className={`w-full flex items-center justify-between px-5 py-4 rounded-chip border text-sm font-bold ${on ? 'border-orange-500/50 bg-orange-500/10 text-orange-200' : 'border-white/10 text-zinc-400'}`}>

@@ -271,14 +271,12 @@ test('saisies incohérentes refusées : achat payé sans BTC, vente sans BTC', (
   assert.ok(addOrder(p0(), ctx({ market: null }), { id: 1, date: '2026-01-01', side: 'buy', eur: 100, btc: 0.002 }));
 });
 
-test('updatePlan : la réserve saisie devient la réserve actuelle ; paliers cochés conservés après nouvel ATH', () => {
+test('updatePlan : la réserve saisie devient la réserve actuelle ; un renfort ne se coche plus à la main', () => {
   const p = addOrder(p0(), ctx(), { id: 1, date: '2026-12-09', side: 'buy', eur: 750, btc: 0.0168 });
   const u = updatePlan(p, { dcaBase: 100, reserve: 500, buyDone: [0.4], sellDone: [] }, 0.0168, market);
   assert.equal(res(u), 500);
-  const m2 = { ...market, ath: 120000, price: 70000 };
-  const u2 = updatePlan(p0(), { dcaBase: 100, reserve: 1000, buyDone: [0.4], sellDone: [] }, 0, m2);
-  assert.equal(u2.cycle.ath, 120000);
-  assert.deepEqual(syncCycle(derivePlan(u2), m2).cycle.buyDone, [0.4]);
+  const u2 = updatePlan(p0(), { dcaBase: 100, reserve: 1000, buyDone: [0.4], sellDone: [] }, 0, market);
+  assert.deepEqual(buyTiers(derivePlan(u2), market).map(t => t.done), [false, false, false]);
 });
 
 test("verdict : prix moyen vs moyenne des cours entre 1er et dernier achat (ventes : jusqu'à la dernière vente)", () => {
@@ -445,15 +443,13 @@ test('updateOrder : un DCA corrigé en DCA + renfort marque les paliers atteints
   assert.equal(currentAdvice(p, c).renfort.amount, 0);
 });
 
-test('updateOrder : réenregistrer un ordre renfort dont les paliers ne sont pas marqués les marque (réparation)', () => {
+test("un ordre renfort dont le cycle stocké n'est pas marqué (ancien bug) compte quand même comme fait", () => {
   const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
   let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, c.market));
   p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 100, btc: 0.0023, parts: { dca: 45, renfort: 55, libre: 0 } });
   const broken = { ...p, cycle: { ...p.cycle, buyDone: [] } }; // état laissé par l'ancien bug
-  assert.equal(currentAdvice(broken, c).renfort.amount, 60);
-  const fixed = updateOrder(broken, c, p.orders[0].id, { date: '2026-12-07', eur: 100, btc: 0.0023 });
-  assert.deepEqual([...fixed.cycle.buyDone].sort(), [0.4, 0.55]);
-  assert.equal(currentAdvice(fixed, c).renfort.amount, 0);
+  assert.equal(currentAdvice(broken, c).renfort.amount, 0);
+  assert.deepEqual(buyTiers(derivePlan(broken), c.market).map(t => t.done), [true, true, false]);
 });
 
 test('removeOrder : supprimer l\'ordre qui portait un renfort réarme ses paliers (bug du 9/12/2026)', () => {
@@ -467,10 +463,23 @@ test('removeOrder : supprimer l\'ordre qui portait un renfort réarme ses palier
   assert.equal(currentAdvice(after, c).renfort.amount, 60);
 });
 
-test('removeOrder : un palier coché dans les Réglages (sans ordre) reste marqué', () => {
+test('buyTiers : un renfort est fait seulement si un achat saisi depuis le plus haut le porte (déc. 2026)', () => {
   const c = { today: '2026-12-09', market: { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' } };
-  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0, buyDone: [0.4] }, 0, c.market));
-  p = addOrder(p, c, { date: '2026-12-07', side: 'buy', eur: 45, btc: 0.001 });
-  const after = removeOrder(p, p.orders[0].id);
-  assert.deepEqual(after.cycle.buyDone, [0.4]);
+  // Ancien état : paliers cochés à la main sans aucun ordre → plus pris en compte.
+  let p = migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0, buyDone: [0.4, 0.55] }, 0, c.market));
+  p = addOrder(p, c, { date: '2026-12-01', side: 'buy', eur: 45, btc: 0.001 });
+  assert.deepEqual(buyTiers(derivePlan(p), c.market).map(t => t.done), [false, false, false]);
+  assert.equal(currentAdvice(p, c).renfort.amount, 60);
+  // Un ordre du mois en cours qui porte le renfort → affiché comme fait.
+  p = addOrder(p, c, { date: '2026-12-09', side: 'buy', eur: 60, btc: 0.0013, parts: { dca: 0, renfort: 60, libre: 0 } });
+  assert.deepEqual(buyTiers(derivePlan(p), c.market).map(t => t.done), [true, true, false]);
+  assert.equal(currentAdvice(p, c).renfort.amount, 0);
+});
+
+test("buyTiers : un renfort d'un cycle précédent (avant le plus haut) ne compte pas", () => {
+  const m = { price: 46530, mayer: 0.75, ath: 107497, athAt: '2025-10-06' };
+  const p = { ...migratePlan(newPlan({ pru: 0, dcaBase: 30, reserve: 0 }, 0, m)), orders: [
+    { id: 1, date: '2022-11-20', side: 'buy', eur: 60, btc: 0.004, parts: { dca: 0, renfort: 60, profit: 0, libre: 0 }, tiers: [0.4, 0.55, 0.7] },
+  ] };
+  assert.deepEqual(buyTiers(derivePlan(p), m).map(t => t.done), [false, false, false]);
 });

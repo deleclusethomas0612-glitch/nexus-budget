@@ -109,13 +109,26 @@ export const monthAdvice = (plan, market) => {
   return { zone, amount: Math.round(num(plan?.dcaBase) * (zone ? zone.mult : 1)) };
 };
 
+// Renforts faits dans ce cycle = ceux que porte un achat saisi depuis le plus haut
+// (`market.athAt`). Plus de case à cocher (déc. 2026) : un renfort est proposé tant
+// qu'aucun ordre ne le porte, et s'affiche comme fait dès qu'un ordre le porte.
+// Sans date du plus haut (ancien cache) ou sans journal : marquage stocké du cycle.
+const buyDoneOf = (p, market) => {
+  if (!Array.isArray(p?.orders) || !market?.athAt) return p?.cycle?.buyDone || [];
+  const out = [];
+  p.orders.forEach(o => {
+    if (o.side !== 'sell' && o.date >= market.athAt) (o.tiers || []).forEach(dd => { if (!out.includes(dd)) out.push(dd); });
+  });
+  return out.sort((a, b) => a - b);
+};
+
 export const buyTiers = (plan, market) => {
   const p = syncCycle(plan, market);
   const ath = num(p?.cycle?.ath);
   const dd = ath > 0 ? 1 - num(market?.price) / ath : 0;
   const reserve = Math.max(0, num(p?.reserve));
-  const base = p?.cycle?.buyBase ?? reserve;
-  const done = p?.cycle?.buyDone || [];
+  const done = buyDoneOf(p, market);
+  const base = done.length ? (p?.cycle?.buyBase ?? reserve) : reserve;
   return BUY_TIERS.map(t => ({
     dd: t.dd,
     price: Math.round(ath * (1 - t.dd)),
