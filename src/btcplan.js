@@ -194,7 +194,7 @@ const normOrder = (o) => {
   const parts = { ...emptyParts(), [kind in emptyParts() ? kind : 'libre']: e };
   const pause = kind === 'dca' && e === 0 && num(o.btc) === 0;
   return {
-    id: o.id, date: o.date, side: o.side, eur: e, btc: num(o.btc), price: o.price ?? null, parts,
+    id: o.id, date: o.date, side: o.side, eur: e, btc: num(o.btc), price: o.price ?? null, fee: feeOf(o.fee), parts,
     month: kind === 'dca' && (e > 0 || pause) ? (o.ref || o.date.slice(0, 7)) : null,
     att: (kind === 'dca' && o.ref) || o.date.slice(0, 7),
     planned: o.planned ?? null, zone: o.zone ?? null, dcaBase: null,
@@ -226,23 +226,20 @@ export const bare = (p) => {
 
 const chrono = (orders) => [...(orders || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : num(a.id) - num(b.id)));
 
-// Frais Coinbase par déduction : tout ce qui n'est pas du Bitcoin est des frais.
-// Achat : € payés − BTC reçus × cours ; vente : BTC vendus × cours − € encaissés.
-// `price` = cours BTC figé dans l'ordre à la saisie (null → frais inconnus).
-export const orderFee = (o) => {
-  const price = num(o?.price), e = num(o?.eur), b = num(o?.btc);
-  if (!(price > 0) || !(b > 0)) return null;
-  const fee = o.side === 'sell' ? b * price - e : e - b * price;
-  return Math.max(0, round2(fee));
-};
+// Frais Coinbase saisis par Thomas (détail de l'ordre sur Coinbase Advanced), en €.
+// Jamais déduits du cours : la clôture du jour n'est pas le prix d'exécution (un achat
+// dans un creux de la journée donnait des frais négatifs, ramenés à 0). null = non renseignés.
+const feeOf = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : round2(Number(v)));
+export const orderFee = (o) => feeOf(o?.fee);
 
 // Quantité, PRU (coût moyen pondéré ; une vente retire btc × PRU du coût), investi,
 // encaissé, plus-value réalisée, BTC vendus, plus bas solde (minQty), frais.
 export const ordersStats = (orders) => {
-  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0, fees = 0;
+  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0, minQty = 0, fees = 0, feesKnown = 0;
   for (const o of chrono(orders)) {
     const e = num(o.eur), b = num(o.btc);
-    fees += orderFee(o) || 0;
+    const f = orderFee(o);
+    if (f != null) { fees += f; feesKnown += 1; }
     if (o.side === 'sell') {
       const pru = qty > EPS ? cost / qty : 0;
       cost -= b * pru;
@@ -258,7 +255,7 @@ export const ordersStats = (orders) => {
     if (qty < minQty) minQty = qty;
   }
   if (Math.abs(qty) < EPS) qty = 0;
-  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty, fees };
+  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty, minQty, fees: round2(fees), feesKnown };
 };
 
 // Réserve dérivée, en deux parts : € (DCA non investis, restés sur Coinbase) et EURC
@@ -402,7 +399,7 @@ const checkParts = (side, e, parts) => {
   return ps;
 };
 
-const buildOrder = (p, ctx, { id, date, side, eur, btc, price, parts, month: attIn }) => {
+const buildOrder = (p, ctx, { id, date, side, eur, btc, price, fee, parts, month: attIn }) => {
   const e = num(eur), b = num(btc);
   if (e < 0 || b < 0 || !date) return null;
   if (side === 'sell' ? b <= 0 : ((e > 0) !== (b > 0))) return null;
@@ -413,7 +410,7 @@ const buildOrder = (p, ctx, { id, date, side, eur, btc, price, parts, month: att
   const month = side === 'sell' ? null : (ps.dca > 0 || e === 0 ? att : null);
   return {
     id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b,
-    price: num(price) > 0 ? num(price) : null, parts: ps, month, att,
+    price: num(price) > 0 ? num(price) : null, fee: feeOf(fee), parts: ps, month, att,
     planned: auto.planned, zone: auto.zone, dcaBase: month ? dcaAt(p, att) : null,
     tiers: ps.renfort > 0 ? auto.tiers : [], mults: ps.profit > 0 ? auto.mults : [],
   };
@@ -441,12 +438,12 @@ export const addOrder = (plan, ctx, input) => {
 
 // Corrige un ordre (date, montants, ventilation). Sans `parts`, la ventilation d'origine
 // est gardée si le total ne change pas, sinon recalculée. null si invalide.
-export const updateOrder = (plan, ctx, id, { date, eur, btc, price, parts, month }) => {
+export const updateOrder = (plan, ctx, id, { date, eur, btc, price, fee, parts, month }) => {
   const p = derivePlan(migratePlan(plan));
   const o = p?.orders.find(x => x.id === id);
   if (!o) return null;
   const keep = !parts && Math.abs(num(eur) - num(o.eur)) < 0.005 ? o.parts : parts;
-  const next = buildOrder({ ...p, orders: p.orders.filter(x => x.id !== id) }, ctx, { id, date, side: o.side, eur, btc, price: num(price) > 0 ? price : o.price, parts: keep, month: month ?? o.att });
+  const next = buildOrder({ ...p, orders: p.orders.filter(x => x.id !== id) }, ctx, { id, date, side: o.side, eur, btc, price: num(price) > 0 ? price : o.price, fee: fee === undefined ? o.fee : fee, parts: keep, month: month ?? o.att });
   if (!next) return null;
   const merged = { ...next, tiers: next.parts.renfort > 0 ? (next.tiers.length ? next.tiers : o.tiers) : [], mults: next.parts.profit > 0 ? (next.mults.length ? next.mults : o.mults) : [] };
   const orders = p.orders.map(x => (x.id === id ? merged : x));

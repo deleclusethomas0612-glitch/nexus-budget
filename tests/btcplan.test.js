@@ -170,7 +170,7 @@ test("ordersStats : PRU pondéré à l'achat, inchangé à la vente, plus-value 
   close(s.pru, 45000);
   assert.equal(s.invested, 9000);
   close(s.realized, 1500);
-  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0, fees: 0 });
+  assert.deepEqual(ordersStats([]), { qty: 0, pru: 0, invested: 0, proceeds: 0, realized: 0, soldQty: 0, minQty: 0, fees: 0, feesKnown: 0 });
 });
 
 test('currentAdvice : un seul conseil = DCA soldes + renforts cumulés + 5 % du reste de la réserve', () => {
@@ -295,15 +295,25 @@ test("verdict : prix moyen vs moyenne des cours entre 1er et dernier achat (vent
   assert.deepEqual(verdict([], h), { buyGap: null, sellGap: null });
 });
 
-test('frais par déduction : achat = € payés − BTC × cours ; vente = BTC × cours − € encaissés', () => {
-  assert.equal(orderFee({ side: 'buy', eur: 101.5, btc: 0.002, price: 50000 }), 1.5);
-  assert.equal(orderFee({ side: 'sell', eur: 98, btc: 0.002, price: 50000 }), 2);
-  assert.equal(orderFee({ side: 'buy', eur: 99, btc: 0.002, price: 50000 }), 0);
-  assert.equal(orderFee({ side: 'buy', eur: 100, btc: 0.002 }), null);
-  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'buy', eur: 101.5, btc: 0.002, price: 50000 });
-  close(ordersStats(p.orders).fees, 1.5);
-  const u = updateOrder(p, ctx(), 1, { date: '2026-01-02', eur: 102, btc: 0.002, price: 50000 });
-  close(ordersStats(u.orders).fees, 2);
+test('frais saisis depuis Coinbase : jamais déduits du cours, null si non renseignés', () => {
+  // Le cours de clôture n'est pas le prix d'exécution : aucune déduction, même avec un cours.
+  assert.equal(orderFee({ side: 'buy', eur: 101.5, btc: 0.002, price: 50000 }), null);
+  assert.equal(orderFee({ side: 'buy', eur: 100, btc: 0.002, fee: 1.49 }), 1.49);
+  assert.equal(orderFee({ side: 'sell', eur: 98, btc: 0.002, fee: 0 }), 0);
+  assert.equal(orderFee({ side: 'buy', eur: 100, btc: 0.002, fee: -3 }), null);
+  const p = addOrder(p0(), ctx(), { id: 1, date: '2026-01-01', side: 'buy', eur: 101.5, btc: 0.002, price: 50000, fee: 1.2 });
+  assert.equal(p.orders[0].fee, 1.2);
+  const s1 = ordersStats(p.orders);
+  close(s1.fees, 1.2);
+  assert.equal(s1.feesKnown, 1);
+  // Corriger sans repréciser les frais les garde ; les vider (null) les efface.
+  const u = updateOrder(p, ctx(), 1, { date: '2026-01-02', eur: 102, btc: 0.002 });
+  assert.equal(u.orders[0].fee, 1.2);
+  const v = updateOrder(u, ctx(), 1, { date: '2026-01-02', eur: 102, btc: 0.002, fee: null });
+  assert.equal(v.orders[0].fee, null);
+  const s2 = ordersStats(v.orders);
+  assert.equal(s2.fees, 0);
+  assert.equal(s2.feesKnown, 0);
 });
 
 // --- Historique du DCA : début, paliers de DCA, rattachement au mois, mois par mois ---

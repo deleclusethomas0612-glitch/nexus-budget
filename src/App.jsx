@@ -1121,13 +1121,13 @@ export default function NexusUltimateCloud() {
     if (eur !== '' && btc === '' && price) btc = eur / price;
     const f = (v) => (v === '' ? '' : String(Number(Number(v).toFixed(8))));
     const past = month && month !== btcToday.slice(0, 7);
-    setForm({ side, date: past ? `${month}-01` : btcToday, month, eur: past ? '' : f(eur), btc: past ? '' : f(btc), partsManual: false });
+    setForm({ side, date: past ? `${month}-01` : btcToday, month, eur: past ? '' : f(eur), btc: past ? '' : f(btc), fee: '', partsManual: false });
     setModal({ open: true, type: 'btc_order', data: { mode } });
   };
   const openEditOrder = (o) => {
     const ps = o.parts || {};
     setForm({
-      side: o.side, date: o.date, month: o.att || '', eur: String(o.eur), btc: String(o.btc), partsManual: true,
+      side: o.side, date: o.date, month: o.att || '', eur: String(o.eur), btc: String(o.btc), fee: o.fee != null ? String(o.fee) : '', partsManual: true,
       pDca: String(ps.dca || 0), pRenfort: String(ps.renfort || 0), pProfit: String(ps.profit || 0),
     });
     setModal({ open: true, type: 'btc_order', data: { mode: 'edit', editId: o.id } });
@@ -1158,7 +1158,9 @@ export default function NexusUltimateCloud() {
     const eur = toNum(form.eur), btc = toNum(form.btc);
     if (!(eur >= 0) || !(btc >= 0)) return null;
     const plan = migratePlan(btcAsset.plan);
-    const input = { date: form.date, month: form.month || undefined, side: form.side, eur, btc, price: btcPriceOn(form.date), parts: btcFormParts() };
+    const fee = String(form.fee ?? '').trim() === '' ? null : toNum(form.fee);
+    if (fee != null && !(fee >= 0)) return null;
+    const input = { date: form.date, month: form.month || undefined, side: form.side, eur, btc, price: btcPriceOn(form.date), fee, parts: btcFormParts() };
     if (editId) return updateOrder(plan, btcCtx, editId, input);
     return addOrder(plan, btcCtx, input);
   };
@@ -1967,7 +1969,7 @@ export default function NexusUltimateCloud() {
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Réalisé</p><p className="font-bold text-zinc-200">{sign(s.realized)}{eurFmt(Math.abs(s.realized))}</p></div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">Détenu</p><p className="font-bold text-zinc-200">{btcFmt(s.qty)} BTC</p>{v.pockets && s.qty > 0 && <p className="text-[11px] font-semibold text-zinc-400">coffre {btcFmt(v.pockets.vault)} · active {btcFmt(v.pockets.active)}</p>}</div>
                     <div><p className="text-[11px] font-semibold uppercase text-zinc-400">PRU</p><p className="font-bold text-zinc-200">{s.pru > 0 ? eurFmt(s.pru) : '—'}</p>{s.pru > 0 && priced && <p className="text-[11px] font-semibold text-zinc-400">le cours vaut ×{(price / s.pru).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}</p>}</div>
-                    <div className="col-span-2"><p className="text-[11px] font-semibold uppercase text-zinc-400">Frais Coinbase payés</p><p className="font-bold text-zinc-200">{s.fees.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €{(s.invested + s.proceeds) > 0 && <span className="text-zinc-400 font-semibold"> · {(s.fees / (s.invested + s.proceeds) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des montants échangés</span>}</p></div>
+                    <div className="col-span-2"><p className="text-[11px] font-semibold uppercase text-zinc-400">Frais Coinbase payés</p>{s.feesKnown > 0 ? <p className="font-bold text-zinc-200">{s.fees.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} €<span className="text-zinc-400 font-semibold"> · saisis sur {s.feesKnown} ordre{s.feesKnown > 1 ? 's' : ''} sur {all.filter(o => Number(o.btc) > 0).length}</span></p> : <p className="font-bold text-zinc-400">Non renseignés · à saisir ordre par ordre (crayon du journal)</p>}</div>
                   </div>
                 </div>
               </div>
@@ -3348,9 +3350,9 @@ export default function NexusUltimateCloud() {
                           <p className="text-[11px] uppercase tracking-widest text-orange-400">Où trouver ces chiffres sur Coinbase</p>
                           <p>Ouvre <b>Bitcoin</b>, descends jusqu'à l'historique et touche {sell ? 'la vente' : "l'achat"}. Le détail affiche :</p>
                           {sell ? (
-                            <p>• <b>€ encaissés</b> (frais déjà retirés) et <b>BTC vendus</b>.</p>
+                            <p>• <b>€ encaissés</b> (frais déjà retirés), <b>BTC vendus</b> et <b>Frais</b>.</p>
                           ) : (
-                            <p>• <b>Total payé</b> (frais compris) et <b>BTC reçus</b>.</p>
+                            <p>• <b>Total payé</b> (frais compris), <b>BTC reçus</b> et <b>Frais</b>.</p>
                           )}
                           <p className="text-orange-100/60">{sell ? 'Une seule vente pour tout : la répartition profit / libre est faite pour toi.' : 'Un seul ordre pour tout : DCA, renfort et budget libre en plus sont répartis pour toi.'} Les cases sont pré-remplies avec le conseil et le cours du jour : remplace-les par les vrais chiffres.</p>
                         </div>
@@ -3368,6 +3370,7 @@ export default function NexusUltimateCloud() {
                       {mode !== 'pause' && [
                         ['eur', sell ? '€ encaissés (frais déduits)' : '€ payés (total, frais inclus)'],
                         ['btc', sell ? 'BTC vendus' : 'BTC reçus'],
+                        ['fee', 'Frais Coinbase (€, facultatif)'],
                       ].map(([k, lbl]) => (
                         <div key={k} className="space-y-2">
                           <p className="text-[11px] font-semibold uppercase text-orange-400 pl-4">{lbl}</p>
@@ -3411,19 +3414,14 @@ export default function NexusUltimateCloud() {
                       )}
 
                       {(() => {
-                        const refPrice = btcPriceOn(form.date);
                         const e = toNum(form.eur), b = toNum(form.btc);
                         if (!(b > 0) || !(e > 0)) return null;
-                        const fee = orderFee({ side: form.side, eur: e, btc: b, price: refPrice });
+                        const fee = String(form.fee ?? '').trim() === '' ? null : toNum(form.fee);
                         return (
                           <div className="bg-black/30 border border-white/5 rounded-tile p-4 space-y-1">
-                            <p className="text-[11px] font-semibold uppercase text-zinc-500">Frais Coinbase (calculés par déduction)</p>
-                            {fee != null ? (
-                              <>
-                                <p className="text-lg font-black text-zinc-100">{fee.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} € <span className="text-sm text-zinc-400">· {(fee / e * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} %</span></p>
-                                <p className="text-xs font-semibold text-zinc-400 leading-snug">{sell ? `${btcFmt(b)} BTC × ${eurFmt(refPrice)} (cours du ${form.date === btcToday ? 'moment' : 'jour'}) − ${eurFmt(e)} encaissés` : `${eurFmt(e)} payés − ${btcFmt(b)} BTC × ${eurFmt(refPrice)} (cours du ${form.date === btcToday ? 'moment' : 'jour'})`}. Tout ce qui n'est pas du Bitcoin est compté comme frais.</p>
-                              </>
-                            ) : <p className="text-xs font-semibold text-zinc-400">Cours de ce jour indisponible : frais non calculés (touche MAJ cours, ou choisis une date de la dernière année).</p>}
+                            <p className="text-[11px] font-semibold uppercase text-zinc-500">Ton prix effectif</p>
+                            <p className="text-lg font-black text-zinc-100">{eurFmt(e / b)} <span className="text-sm text-zinc-400">/ BTC, frais compris</span></p>
+                            <p className="text-xs font-semibold text-zinc-400 leading-snug">{fee != null && fee >= 0 ? `Frais ${fee.toLocaleString('fr-FR', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} € · ${(fee / e * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % du montant.` : "Frais non renseignés : recopie-les depuis le détail de l'ordre Coinbase pour les suivre au bilan."}</p>
                           </div>
                         );
                       })()}
