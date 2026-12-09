@@ -10,7 +10,7 @@ import { supabase } from './supabase';
 import { REALESTATE_DEFAULTS, isRealEstate, isMoneyAccount, realEstateStats } from './realestate';
 import {
   zoneFor, marketOrCache, syncCycle, pockets, monthAdvice, buyTiers, sellTiers, nextThresholds,
-  newPlan, applyMonth, applyBuyTier, applySell, keptStats,
+  newPlan, updatePlan, applyMonth, applyBuyTier, applySell, keptStats,
 } from './btcplan';
 import { Reorder, useDragControls, AnimatePresence, motion, MotionConfig } from 'framer-motion';
 const MotionDiv = motion.div;
@@ -1002,8 +1002,9 @@ export default function NexusUltimateCloud() {
       if (!Number.isFinite(m?.price)) return;
       const market = { ...m, at: new Date().toISOString() };
       setBtcMarket(market);
-      // Cache du dernier marché dans le plan (lisible si /api/btc échoue), comme lastPrice.
-      setSavingsAccounts(prev => prev.map(a => (a.kind === 'crypto' && a.sym === 'BTC' && a.plan) ? { ...a, plan: { ...a.plan, market } } : a));
+      // Cache du dernier marché dans le plan (lisible si /api/btc échoue), comme lastPrice,
+      // et enregistre les réarmements de cycle (nouvel ATH, cours < 1,5 × PRU) observés.
+      setSavingsAccounts(prev => prev.map(a => (a.kind === 'crypto' && a.sym === 'BTC' && a.plan) ? { ...a, plan: syncCycle({ ...a.plan, market }, market) } : a));
     } catch {
       /* repli sur plan.market */
     }
@@ -1045,16 +1046,10 @@ export default function NexusUltimateCloud() {
     const qty = Number(btcAsset.qty) || 0;
     const buyDone = form.buyDone || [], sellDone = form.sellDone || [];
     const p = btcAsset.plan;
+    const market = btcMarket || p?.market || null;
     const plan = p
-      ? {
-        ...p, pru, dcaBase, reserve,
-        cycle: {
-          ...p.cycle, buyDone, sellDone,
-          buyBase: buyDone.length ? (p.cycle?.buyBase ?? reserve) : null,
-          sellBase: sellDone.length ? (p.cycle?.sellBase ?? pockets(qty, p).active) : null,
-        },
-      }
-      : newPlan({ pru, dcaBase, reserve, buyDone, sellDone }, qty, btcMarket);
+      ? updatePlan(p, { pru, dcaBase, reserve, buyDone, sellDone }, qty, market)
+      : newPlan({ pru, dcaBase, reserve, buyDone, sellDone }, qty, market);
     setSavingsAccounts(prev => prev.map(a => (a.id === btcAsset.id ? { ...a, plan } : a)));
     setModal({ open: false, type: '', data: null });
   };

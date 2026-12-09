@@ -35,10 +35,15 @@ export default async function handler(req, res) {
   } catch {
     return res.status(502).json({ error: 'Coinbase indisponible' });
   }
-  // Le reste par lots de 4 (limite publique Coinbase) ; une fenêtre en échec est ignorée.
-  for (let i = 1; i < windows.length; i += 4) {
-    const batch = await Promise.all(windows.slice(i, i + 4).map(w => fetchWindow(...w).catch(() => [])));
-    batch.forEach(b => candles.push(...b));
+  // Le reste par lots de 4 (limite publique Coinbase). Une fenêtre manquante pourrait
+  // cacher le vrai ATH (et réarmer à tort les renforts) : tout ou rien, sans cache.
+  try {
+    for (let i = 1; i < windows.length; i += 4) {
+      const batch = await Promise.all(windows.slice(i, i + 4).map(w => fetchWindow(...w)));
+      batch.forEach(b => candles.push(...b));
+    }
+  } catch {
+    return res.status(502).json({ error: 'Historique Coinbase incomplet' });
   }
 
   const market = marketFromCandles(candles);

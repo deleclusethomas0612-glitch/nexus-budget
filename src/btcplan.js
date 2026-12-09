@@ -80,6 +80,8 @@ export const pockets = (qty, plan) => {
 export const weightedPru = (qty, pru, btc, eur) => {
   const total = num(qty) + num(btc);
   if (total <= 0) return num(pru);
+  // PRU inconnu (0) sur des BTC déjà détenus : on ne fabrique pas un faux PRU.
+  if (num(pru) <= 0 && num(qty) > 0) return 0;
   return Math.round(((num(qty) * num(pru) + num(eur)) / total) * 100) / 100;
 };
 
@@ -141,7 +143,27 @@ export const newPlan = ({ pru, dcaBase, reserve, buyDone = [], sellDone = [] }, 
   },
 });
 
-const addOnce = (list, v) => (list || []).includes(v) ? list : [...(list || []), v];
+// Réglages d'un plan existant : part du cycle synchronisé sur le marché actuel (les
+// cases cochées sont calculées sur cet ATH), garde months / soldQty.
+export const updatePlan = (plan, { pru, dcaBase, reserve, buyDone = [], sellDone = [] }, qty, market) => {
+  const base = syncCycle(plan, market);
+  const r = Math.max(0, num(reserve));
+  return {
+    ...base,
+    pru: num(pru),
+    dcaBase: num(dcaBase),
+    reserve: r,
+    cycle: {
+      ...base.cycle,
+      buyDone: [...buyDone],
+      sellDone: [...sellDone],
+      buyBase: buyDone.length ? (base.cycle?.buyBase ?? r) : null,
+      sellBase: sellDone.length ? (base.cycle?.sellBase ?? pockets(qty, base).active) : null,
+    },
+  };
+};
+
+const addOnce =(list, v) => (list || []).includes(v) ? list : [...(list || []), v];
 
 export const applyMonth = (plan, qty, market, { month, eur, btc }) => {
   if (plan?.months?.[month]) return { plan, qty };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   zoneFor, marketFromCandles, marketOrCache, syncCycle, pockets, weightedPru,
   monthAdvice, buyTiers, sellTiers, nextThresholds, newPlan,
-  applyMonth, applyBuyTier, applySell, keptStats,
+  applyMonth, applyBuyTier, applySell, keptStats, updatePlan,
 } from '../src/btcplan.js';
 
 const market = { price: 44600, ma200: 60000, mayer: 0.743, ath: 107500, athAt: '2025-10-06' };
@@ -154,4 +154,19 @@ test('syncCycle : cours sous 1,5 × PRU → profits remis à zéro', () => {
 test('keptStats : tenu à ±10 % du montant conseillé', () => {
   const plan = { months: { a: { planned: 100, eur: 108 }, b: { planned: 100, eur: 120 }, c: { planned: 0, eur: 0 } } };
   assert.deepEqual(keptStats(plan), { kept: 2, total: 3 });
+});
+
+test('weightedPru : PRU inconnu (0) avec BTC déjà détenus → reste inconnu', () => {
+  assert.equal(weightedPru(0.09, 0, 0.003, 150), 0);
+  assert.equal(weightedPru(0, 0, 0.003, 150), 50000);
+});
+
+test('updatePlan : réglages après un nouvel ATH → les paliers cochés survivent à syncCycle', () => {
+  const p = mk();
+  const m2 = { ...market, ath: 120000, price: 70000 };
+  const u = updatePlan(p, { pru: 48200, dcaBase: 100, reserve: 1000, buyDone: [0.4], sellDone: [] }, 0.09, m2);
+  assert.equal(u.cycle.ath, 120000);
+  assert.deepEqual(syncCycle(u, m2).cycle.buyDone, [0.4]);
+  assert.equal(u.cycle.buyBase, 1000);
+  assert.deepEqual(u.months, p.months);
 });
