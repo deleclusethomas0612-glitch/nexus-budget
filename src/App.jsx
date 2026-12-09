@@ -1870,41 +1870,6 @@ export default function NexusUltimateCloud() {
                       </ul>
                     </details>
                   )}
-                  {(() => {
-                    // Virements : prochain attendu de chacun (« Reçu » s'il arrive plus tôt) + ceux validés en avance (annulables).
-                    const today = todayISO();
-                    const received = bankAccount?.received || {};
-                    const fmt = (d) => new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
-                    const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('fr-FR', { month: 'long' });
-                    const early = Object.entries(received).filter(([k, d]) => {
-                      const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
-                      return t && `${k.split(':')[1]}-${String(t.day || 1).padStart(2, '0')}` > today && d <= today; // encore à venir à sa date prévue
-                    });
-                    return (
-                      <div className="border-t border-white/5 pt-3 space-y-2">
-                        <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500">Virements · {totals.virement.toLocaleString()}€ chacun</p>
-                        {bankTransfers.map(t => {
-                          const n = nextTransfer(t, received, today);
-                          if (!n) return null;
-                          return (
-                            <div key={t.id} className="flex items-center justify-between gap-3">
-                              <span className="text-xs font-semibold text-zinc-300 min-w-0 truncate">{t.name || 'Virement'} · <span className="text-zinc-500">attendu le {fmt(n.date)}</span></span>
-                              <button type="button" onClick={() => setTransferReceived(n.key, today)} className="shrink-0 px-3 py-1.5 rounded-chip border border-emerald-500/30 text-emerald-300 text-[11px] font-bold uppercase tracking-widest hover:bg-emerald-500/10">Reçu</button>
-                            </div>
-                          );
-                        })}
-                        {early.map(([k, d]) => {
-                          const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
-                          return (
-                            <div key={k} className="flex items-center justify-between gap-3">
-                              <span className="text-xs font-semibold text-emerald-300/80 min-w-0 truncate">✓ {t.name || 'Virement'} de {monthName(k.split(':')[1])} reçu le {fmt(d)}</span>
-                              <button type="button" onClick={() => setTransferReceived(k, null)} className="shrink-0 text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Annuler</button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
                   <button type="button" onClick={openBank} className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Réglages · repartir du solde de la banque</button>
                 </div>
               ) : (
@@ -3545,6 +3510,45 @@ export default function NexusUltimateCloud() {
             >
               <Plus size={18} /> Ajouter une charge
             </button>
+            {/* VIREMENTS DU COMPTE JOINT : prochain attendu de chacun, validation anticipée (« Reçu ») */}
+            {bankView && (
+            (() => {
+              // Virements : prochain attendu de chacun (« Reçu » s'il arrive plus tôt) + ceux validés en avance (annulables).
+              const today = todayISO();
+              const received = bankAccount?.received || {};
+              const fmt = (d) => new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+              const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('fr-FR', { month: 'long' });
+              const early = Object.entries(received).filter(([k, d]) => {
+                const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
+                return t && `${k.split(':')[1]}-${String(t.day || 1).padStart(2, '0')}` > today && d <= today; // encore à venir à sa date prévue
+              });
+              return (
+                <div className="bg-zinc-900/40 border border-white/10 rounded-tile p-5 space-y-3">
+                  <div className="flex items-baseline justify-between gap-3"><p className="text-[11px] font-semibold uppercase tracking-[0.3em] text-pink-300">Vos virements</p><button type="button" onClick={openBank} className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Réglages</button></div>
+                  <p className="text-xs text-zinc-500 font-semibold leading-snug">Ajoutés tout seuls au solde du compte joint le jour venu. Arrivé plus tôt ? « Reçu ».</p>
+                  {bankTransfers.map(t => {
+                    const n = nextTransfer(t, received, today);
+                    if (!n) return null;
+                    return (
+                      <div key={t.id} className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-semibold text-zinc-300 min-w-0 truncate">{t.name || 'Virement'} · <span className="text-zinc-500">attendu le {fmt(n.date)}</span></span>
+                        <button type="button" onClick={() => setTransferReceived(n.key, today)} className="shrink-0 px-3 py-1.5 rounded-chip border border-emerald-500/30 text-emerald-300 text-[11px] font-bold uppercase tracking-widest hover:bg-emerald-500/10">Reçu</button>
+                      </div>
+                    );
+                  })}
+                  {early.map(([k, d]) => {
+                    const t = bankTransfers.find(x => String(x.id) === k.split(':')[0]);
+                    return (
+                      <div key={k} className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-semibold text-emerald-300/80 min-w-0 truncate">✓ {t.name || 'Virement'} de {monthName(k.split(':')[1])} reçu le {fmt(d)}</span>
+                        <button type="button" onClick={() => setTransferReceived(k, null)} className="shrink-0 text-[11px] font-semibold uppercase tracking-widest text-zinc-500 hover:text-white">Annuler</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()
+            )}
             <section className="space-y-8">
               <div className="space-y-4">
                 <div className="flex justify-between px-4 items-end">
