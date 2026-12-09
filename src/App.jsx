@@ -149,8 +149,9 @@ const TABS = [
   { id: 'crypto', label: 'Crypto', Icon: Bitcoin, color: '#fb923c', light: '#c8814f' },
   { id: 'bourse', label: 'Bourse', Icon: LineChart, color: '#a3e635', light: '#6f9a2e' },
   { id: 'realestate', label: 'Immobilier', Icon: Building2, color: '#a78bfa', light: '#8070bd' },
-  { id: 'history', label: 'Journal', Icon: HistoryIcon, color: '#e2e8f0', light: '#6b7686' },
 ];
+// Journal des flux : page hors barre d'onglets, ouverte depuis le tiroir « Mon profil ».
+const JOURNAL_PAGE = { id: 'history', label: 'Journal', Icon: HistoryIcon, color: '#e2e8f0', light: '#6b7686' };
 
 // Titre et bouton des modales génériques : une dépense ne doit pas ressembler à une recette.
 const MODAL_TITLES = {
@@ -305,6 +306,7 @@ export default function NexusUltimateCloud() {
 
   // --- UI STATE ---
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [journalFrom, setJournalFrom] = useState('dashboard'); // onglet d'où l'on a ouvert le Journal (bouton retour)
   const [modal, setModal] = useState({ open: false, type: '', data: null });
   const [form, setForm] = useState({ label: '', amount: '', cat: 'fixed', targetAccount: '', startDate: '' });
   const [showArchives, setShowArchives] = useState(false);
@@ -398,10 +400,12 @@ export default function NexusUltimateCloud() {
   const goTab = (next) => {
     if (next === activeTab) return;
     setTabDir(tabs.indexOf(next) > tabs.indexOf(activeTab) ? 1 : -1);
+    if (next === 'history') setJournalFrom(activeTab);
     setActiveTab(next);
   };
   const pageStyle = { '--dx': `${tabDir * 16}px` };
-  const tabIndex = Math.max(0, tabs.indexOf(activeTab));
+  const tabIndex = tabs.indexOf(activeTab); // −1 sur le Journal (hors barre)
+  const page = TABS[tabIndex] || JOURNAL_PAGE;
 
   const handleTouchStart = (e) => {
     // Un geste qui démarre sur un curseur (ou une zone marquée data-no-swipe) le fait
@@ -418,6 +422,7 @@ export default function NexusUltimateCloud() {
     const diffX = touchStart.x - touchEndX;
     const diffY = touchStart.y - touchEndY;
     const currentIndex = tabs.indexOf(activeTab);
+    if (currentIndex < 0) { setTouchStart(null); return; }
     // Un geste vif suffit : au-delà de 0,11 px/ms on change d'onglet même sous 50 px.
     const fast = Math.abs(diffX) >= 20 && Math.abs(diffX) / Math.max(1, e.timeStamp - touchStart.t) > 0.11;
 
@@ -1424,6 +1429,12 @@ export default function NexusUltimateCloud() {
 
   // --- DCA BOURSE (spec 2026-12-09-dca-bourse) : règles dans src/dcaplan.js, état dans la ligne PEA (dcaPlan) ---
   // Le journal fait foi pour les parts du fonds Bourso Monde du PEA (DP.withHolding).
+  // Simulateur de projection de l'onglet Bourse : jamais enregistré.
+  const [projRate, setProjRate] = useState(7);        // rendement annuel simulé (%)
+  const [projYears, setProjYears] = useState(25);     // durée (ans)
+  const [projStep, setProjStep] = useState(0);        // hausse annuelle du versement (%)
+  const [projMonthly, setProjMonthly] = useState(''); // versement simulé ('' = DCA actuel)
+  const [projReal, setProjReal] = useState(false);    // en euros d'aujourd'hui (inflation 2 %)
   const [stockMarket, setStockMarket] = useState(null); // { fund, index, at } live, historique jamais stocké
   const peaAccount = savingsAccounts.find(a => a.dcaPlan) || savingsAccounts.find(a => isMoneyAccount(a) && /pea/i.test(a.name || '')) || null;
   const dcaPlan = peaAccount?.dcaPlan || null;
@@ -1752,11 +1763,11 @@ export default function NexusUltimateCloud() {
           {saveStatus === 'saved' && !saveError ? '✓ Enregistré' : ''}
         </div>
 
-        {/* Nom de la page avec la pastille de sa couleur, sur les 7 onglets. */}
+        {/* Nom de la page avec la pastille de sa couleur (7 onglets + Journal). */}
         <div className="flex items-center justify-between">
           <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-zinc-400">
-            <span aria-hidden="true" className="w-2 h-2 rounded-full" style={{ background: tabColor(TABS[tabIndex]) }} />
-            {TABS[tabIndex].label}
+            <span aria-hidden="true" className="w-2 h-2 rounded-full" style={{ background: tabColor(page) }} />
+            {page.label}
           </p>
           <button onClick={openProfile} aria-label="Mon profil" className="ib-solo -mr-3 rounded-full text-zinc-400"><UserRound size={20} /></button>
         </div>
@@ -2177,6 +2188,116 @@ export default function NexusUltimateCloud() {
                 {v.stale && v.plan.market?.at && <p className="text-[11px] font-semibold text-zinc-500">Données du {new Date(v.plan.market.at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}</p>}
               </div>
 
+              {/* PROJECTION : se projeter sur les années d'accumulation (rien n'est enregistré) */}
+              {(() => {
+                const histRate = DP.cagr(stockMarket?.index?.history || []);
+                const monthly = String(projMonthly).trim() === '' ? dcaNow : Math.max(0, toNum(projMonthly) || 0);
+                const rows = DP.projectDca({ value: value || s.invested, invested: s.invested, monthly, rate: projRate / 100, years: projYears, stepUp: projStep / 100, inflation: projReal ? 0.02 : 0 });
+                const last = rows[rows.length - 1];
+                const y0 = Number(btcToday.slice(0, 4));
+                const shown = (r) => (projReal ? r.real : r.value);
+                const defl = (r, x) => (projReal ? x * r.real / r.value : x);
+                const chart = [{ y: y0, invested: Math.round(s.invested), gains: Math.max(0, Math.round((value || s.invested) - s.invested)) },
+                  ...rows.map(r => ({ y: y0 + r.year, invested: Math.round(defl(r, r.invested)), gains: Math.max(0, Math.round(defl(r, r.gains))) }))];
+                const overPaid = rows.find(r => r.gains > r.invested);
+                const snowball = rows.find(r => r.yearGain > r.yearPaid);
+                const marks = [10000, 50000, 100000, 250000, 500000, 1000000]
+                  .map(t => ({ t, r: rows.find(r => r.value >= t) })).filter(x => x.r && x.t > (value || 0)).slice(0, 3);
+                const presets = [[4, 'Prudent'], [7, 'Long terme'], ...(histRate ? [[Math.round(histRate * 1000) / 10, 'Depuis 2009']] : [])];
+                const pctFmt = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+                const slider = (label, val, out, min, max, step, set) => (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs font-semibold"><span className="text-zinc-400">{label}</span><span className="text-zinc-100">{out}</span></div>
+                    <input type="range" min={min} max={max} step={step} value={val} aria-label={label} onChange={e => set(Number(e.target.value))} className="w-full h-8 accent-lime-500 cursor-pointer" />
+                  </div>
+                );
+                if (!last) return null;
+                return (
+                  <div className="bg-zinc-900/30 border border-lime-500/20 rounded-card p-6 space-y-5">
+                    <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest">Ta projection</p>
+                    <div>
+                      <p className="text-sm font-semibold text-zinc-400">Dans {projYears} ans, en {y0 + projYears}{projReal ? ", en euros d'aujourd'hui" : ''}</p>
+                      <p className="text-4xl font-black italic tracking-tight text-lime-50"><Swap v={Math.round(shown(last))}>{eurFmt(shown(last))}</Swap></p>
+                      <p className="text-sm font-semibold text-zinc-300">dont <span className="text-lime-300 font-black">{eurFmt(defl(last, last.gains))} de gains</span> pour {eurFmt(defl(last, last.invested))} versés</p>
+                    </div>
+
+                    <div data-no-swipe className="h-48 -ml-3 touch-none">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                          <XAxis dataKey="y" tick={{ fontSize: 11, fill: '#71717a' }} minTickGap={30} axisLine={false} tickLine={false} />
+                          <YAxis tick={{ fontSize: 11, fill: '#71717a' }} tickFormatter={n => (n >= 1000 ? `${Math.round(n / 1000)}k` : n)} width={38} axisLine={false} tickLine={false} />
+                          <Tooltip content={({ active, payload }) => {
+                            if (!active || !payload?.length) return null;
+                            const r = payload[0].payload;
+                            return (
+                              <div className="bg-zinc-950/95 border border-white/10 rounded-chip px-3 py-2 text-xs font-semibold space-y-0.5">
+                                <p className="text-zinc-400">{r.y}</p>
+                                <p className="text-zinc-100">Valeur {eurFmt(r.invested + r.gains)}</p>
+                                <p className="text-lime-700">Versé {eurFmt(r.invested)}</p>
+                                <p className="text-lime-300">Gains {eurFmt(r.gains)}</p>
+                              </div>
+                            );
+                          }} />
+                          <Area type="monotone" dataKey="invested" stackId="v" stroke="#4d7c0f" fill="#4d7c0f" fillOpacity={0.55} isAnimationActive={false} />
+                          <Area type="monotone" dataKey="gains" stackId="v" stroke="#a3e635" fill="#a3e635" fillOpacity={0.35} isAnimationActive={false} />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-zinc-400">
+                      <span><span className="text-lime-700">■</span> ce que tu verses</span>
+                      <span><span className="text-lime-300">■</span> ce que le marché ajoute</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Capital versé</p><p className="text-sm font-black text-zinc-100">{eurFmt(defl(last, last.invested))}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Gains</p><p className="text-sm font-black text-lime-300">{eurFmt(defl(last, last.gains))}</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Part des gains</p><p className="text-sm font-black text-zinc-100">{last.value > 0 ? Math.round(last.gains / last.value * 100) : 0} % de la valeur</p></div>
+                      <div className="bg-black/30 rounded-tile p-3"><p className="text-[11px] font-semibold uppercase text-zinc-500">Chaque euro versé</p><p className="text-sm font-black text-zinc-100">devient {last.invested > 0 ? (last.value / last.invested).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) : '—'} €</p></div>
+                    </div>
+
+                    {(overPaid || snowball || marks.length > 0) && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase text-zinc-500">Les étapes</p>
+                        {marks.map(({ t, r }) => <p key={t} className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + r.year}</span> · ton DCA passe {eurFmt(t)}</p>)}
+                        {snowball && <p className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + snowball.year}</span> · boule de neige : le marché t'apporte plus en un an ({eurFmt(snowball.yearGain)}) que tu n'y verses ({eurFmt(snowball.yearPaid)})</p>}
+                        {overPaid && <p className="text-sm font-semibold text-zinc-300"><span className="text-lime-300 font-black">{y0 + overPaid.year}</span> · tes gains dépassent tout ce que tu as versé</p>}
+                      </div>
+                    )}
+
+                    <div data-no-swipe className="space-y-4 bg-black/30 rounded-tile p-4">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          {presets.map(([r, lbl]) => (
+                            <button key={lbl} type="button" onClick={() => setProjRate(r)} className={`px-3 py-1.5 rounded-full border text-[11px] font-semibold ${projRate === r ? 'border-lime-500/50 bg-lime-500/15 text-lime-200' : 'border-white/10 text-zinc-400'}`}>{lbl} {pctFmt(r)} %</button>
+                          ))}
+                        </div>
+                        {slider('Rendement annuel', projRate, `${pctFmt(projRate)} %`, 0, 15, 0.5, setProjRate)}
+                      </div>
+                      {slider('Durée', projYears, `${projYears} ans`, 1, 40, 1, setProjYears)}
+                      {slider('Hausse du versement chaque année', projStep, `${projStep} %`, 0, 10, 1, setProjStep)}
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-semibold text-zinc-400">Versement mensuel</span>
+                        <input type="text" inputMode="decimal" aria-label="Versement mensuel simulé" placeholder={String(dcaNow)} value={projMonthly} onChange={e => setProjMonthly(e.target.value)} className="w-28 bg-black/40 border border-white/10 rounded-chip px-3 py-2 font-bold text-right outline-none focus:border-lime-500 text-white" />
+                      </div>
+                      <button type="button" onClick={() => setProjReal(!projReal)} className={`w-full py-2.5 rounded-chip border text-[11px] font-semibold uppercase ${projReal ? 'border-lime-500/50 bg-lime-500/15 text-lime-200' : 'border-white/10 text-zinc-400'}`}>{projReal ? '✓ ' : ''}En euros d'aujourd'hui (inflation 2 %/an)</button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="grid grid-cols-4 gap-2 text-[11px] font-semibold uppercase text-zinc-500 px-1"><span>Année</span><span className="text-right">Versé</span><span className="text-right">Valeur</span><span className="text-right">Gains</span></div>
+                      {rows.filter(r => r.year % 5 === 0 || r.year === rows.length).map(r => (
+                        <div key={r.year} className="grid grid-cols-4 gap-2 text-xs font-semibold px-1 py-1.5 border-t border-white/5">
+                          <span className="text-zinc-300">{y0 + r.year}</span>
+                          <span className="text-right text-zinc-400">{eurFmt(defl(r, r.invested))}</span>
+                          <span className="text-right text-zinc-100">{eurFmt(shown(r))}</span>
+                          <span className="text-right text-lime-300">{eurFmt(defl(r, r.gains))}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-[11px] font-semibold text-zinc-500 leading-snug">Simulation à rendement constant, avant fiscalité du PEA. La réalité ira par à-coups, krachs compris : c'est justement là que tes renforts travaillent. Rien n'est enregistré, joue avec les curseurs.</p>
+                  </div>
+                );
+              })()}
+
               {/* LE MARCHÉ */}
               <div className="bg-zinc-900/30 border border-white/5 rounded-card p-6 space-y-5">
                 <p className="text-lime-400 text-[11px] font-semibold uppercase tracking-widest">Le marché</p>
@@ -2204,10 +2325,12 @@ export default function NexusUltimateCloud() {
                       {DP.CRASH_TIERS.map(t => {
                         const reached = dd >= t.dd, isDone = done.includes(t.dd);
                         return (
-                          <div key={t.dd} className={`flex justify-between items-center gap-2 px-3 py-2 rounded-chip border text-xs font-semibold ${reached ? TIER_STYLE[TIER_CLR[t.dd]] : 'border-white/5 text-zinc-400'}`}>
-                            <span className="w-24 shrink-0">{t.label}</span>
-                            <span className="flex-1 text-right">−{pct(t.dd, 0)} % · indice {Math.round(ix.ath * (1 - t.dd)).toLocaleString('fr-FR')} €</span>
-                            <span className="w-28 shrink-0 text-right">{isDone ? '✓ fait ce cycle' : `+${t.months} mois de DCA`}</span>
+                          <div key={t.dd} className={`px-3 py-2 rounded-chip border text-xs font-semibold ${reached ? TIER_STYLE[TIER_CLR[t.dd]] : 'border-white/5 text-zinc-400'}`}>
+                            <div className="flex justify-between items-center gap-2">
+                              <span>{t.label} · −{pct(t.dd, 0)} %</span>
+                              <span className="text-right">{isDone ? '✓ fait ce cycle' : `+${t.months} mois de DCA`}</span>
+                            </div>
+                            <p className="text-[11px] opacity-80">indice sous {Math.round(ix.ath * (1 - t.dd)).toLocaleString('fr-FR')} €</p>
                           </div>
                         );
                       })}
@@ -3384,6 +3507,7 @@ export default function NexusUltimateCloud() {
         {/* --- HISTORIQUE --- */}
         {activeTab === 'history' && (
           <div className="space-y-8 pb-4 page-transition" style={pageStyle}>
+            <button onClick={() => goTab(tabs.includes(journalFrom) ? journalFrom : 'dashboard')} className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-slate-300 hover:text-white"><ArrowLeft size={16} /> {(TABS.find(t => t.id === journalFrom) || TABS[0]).label}</button>
             <div className="bg-gradient-to-br from-zinc-900 to-slate-700/60 rounded-card p-10 border border-white/5 shadow-2xl relative neon-pulse neon-pulse-platinum">
               <p className="text-slate-300 text-[11px] font-semibold uppercase mb-1">Journal des Flux</p>
               <h2 className="text-7xl font-black italic tracking-tighter leading-none">{history.filter(h => showArchives ? h.isArchived : !h.isArchived).length}</h2>
@@ -3483,6 +3607,12 @@ export default function NexusUltimateCloud() {
                       <p className="text-white font-bold truncate">{session?.user?.email}</p>
                     </div>
                   </div>
+
+                  {/* Journal des flux (sorti de la barre d'onglets) */}
+                  <button type="button" onClick={() => { setModal({ open: false, type: '', data: null }); goTab('history'); }} className="w-full flex items-center justify-between gap-3 bg-black/40 border border-white/10 rounded-tile p-4 text-left">
+                    <span className="flex items-center gap-3"><HistoryIcon size={18} className="text-slate-300" /><span><span className="block text-sm font-bold text-white">Journal des flux</span><span className="block text-[11px] font-semibold text-zinc-500">{history.filter(h => !h.isArchived).length} opérations actives · archives</span></span></span>
+                    <ChevronRight size={16} className="text-zinc-500" />
+                  </button>
 
                   {/* Mot de passe */}
                   <form onSubmit={handlePasswordChange} className="space-y-3">
@@ -4138,14 +4268,14 @@ export default function NexusUltimateCloud() {
             </div>
           )}
         </div>
-        {/* NAV BAR : 7 onglets de 44 px min., pastille qui glisse sous l'onglet actif (transform seul) */}
+        {/* NAV BAR : un onglet par entrée de TABS (44 px min.), pastille qui glisse sous l'onglet actif (transform seul) */}
         <nav aria-label="Onglets" className="fixed bottom-8 left-1/2 -translate-x-1/2 w-[95%] max-w-sm bg-zinc-900/80 backdrop-blur-3xl border border-white/10 p-2 rounded-card z-50 shadow-2xl">
-          <div className="relative grid grid-cols-7">
-            <span
+          <div className="relative grid" style={{ gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))` }}>
+            {tabIndex >= 0 && <span
               aria-hidden="true"
               className="nav-pill absolute inset-y-0 left-0 rounded-tile pointer-events-none"
               style={{ width: `${100 / TABS.length}%`, transform: `translateX(${tabIndex * 100}%)`, '--pc': tabColor(TABS[tabIndex]) }}
-            />
+            />}
             {TABS.map(tab => {
               const TabIcon = tab.Icon;
               return (

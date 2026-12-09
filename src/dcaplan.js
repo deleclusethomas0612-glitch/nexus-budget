@@ -199,3 +199,34 @@ export const withHolding = (acc, plan) => {
   const { balance, ...rest } = acc;
   return { ...rest, isPortfolio: true, cash: acc.isPortfolio ? num(acc.cash) : num(acc.cash ?? balance), holdings, dcaPlan: plan };
 };
+
+// --- Simulateur de projection (onglet Bourse) ---
+// Part de la situation actuelle (`value` = valeur du jour, `invested` = versé à ce jour),
+// verse `monthly` en fin de chaque mois, capitalise au taux annuel `rate` (composé
+// mensuellement), augmente le versement de `stepUp` chaque année et ramène la valeur en
+// euros d'aujourd'hui avec `inflation`. Une ligne par année écoulée.
+export const projectDca = ({ value = 0, invested = 0, monthly = 0, rate = 0, years = 0, stepUp = 0, inflation = 0 }) => {
+  const rm = (1 + num(rate)) ** (1 / 12) - 1;
+  let v = num(value), paid = num(invested), m = num(monthly);
+  const rows = [];
+  for (let y = 1; y <= Math.max(0, Math.floor(num(years))); y++) {
+    const start = v;
+    for (let k = 0; k < 12; k++) v = v * (1 + rm) + m;
+    paid += 12 * m;
+    rows.push({
+      year: y, monthly: m, yearPaid: 12 * m, invested: round2(paid), value: v, gains: v - paid,
+      yearGain: v - start - 12 * m, real: v / (1 + num(inflation)) ** y,
+    });
+    m = round2(m * (1 + num(stepUp)));
+  }
+  return rows;
+};
+
+// Rendement annuel moyen d'une série [[date, cours]] (du premier au dernier point).
+export const cagr = (history) => {
+  if (!history || history.length < 2) return null;
+  const [d0, p0] = history[0], [d1, p1] = history[history.length - 1];
+  const yrs = (Date.parse(d1) - Date.parse(d0)) / (365.25 * 86400000);
+  if (!(p0 > 0) || !(yrs > 0)) return null;
+  return (p1 / p0) ** (1 / yrs) - 1;
+};

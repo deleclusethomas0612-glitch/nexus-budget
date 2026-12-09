@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FUND_ID, EXEC_DAY, CRASH_TIERS, newDcaPlan, dcaAt, execOn, autoOrders, dcaStats, syncCycle, pendingTier,
-  addDcaOrder, updateDcaOrder, removeDcaOrder, unskipMonth, skipTier, dcaMonths, dcaStreak, withHolding,
+  addDcaOrder, updateDcaOrder, removeDcaOrder, unskipMonth, skipTier, dcaMonths, dcaStreak, withHolding, projectDca, cagr,
 } from '../src/dcaplan.js';
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
@@ -140,4 +140,28 @@ test('withHolding : la ligne Bourso Monde du PEA suit le journal, le reste intac
   assert.equal(b.cash, 40);
   assert.equal(b.holdings.length, 1);
   assert.equal(b.balance, undefined);
+});
+
+test('projectDca : versements en fin de mois, intérêts composés mensuels, une ligne par année', () => {
+  // Taux nul : la valeur = ce qui est déjà là + les versements.
+  const flat = projectDca({ value: 150, invested: 150, monthly: 50, rate: 0, years: 2 });
+  assert.equal(flat.length, 2);
+  assert.deepEqual([flat[1].year, flat[1].invested, flat[1].value, flat[1].gains], [2, 1350, 1350, 0]);
+  // 12 %/an sur un capital seul.
+  close(projectDca({ value: 1000, invested: 1000, monthly: 0, rate: 0.12, years: 1 })[0].value, 1120, 1e-6);
+  // Annuité : 1 %/mois, 100 €/mois pendant 12 mois.
+  const r = projectDca({ value: 0, invested: 0, monthly: 100, rate: 1.01 ** 12 - 1, years: 1 })[0];
+  close(r.value, 100 * (1.01 ** 12 - 1) / 0.01, 1e-6);
+  close(r.gains, r.value - 1200, 1e-9);
+  assert.equal(r.yearPaid, 1200);
+  // Augmentation annuelle du versement et inflation.
+  const up = projectDca({ value: 0, invested: 0, monthly: 100, rate: 0, years: 2, stepUp: 0.1, inflation: 0.02 });
+  assert.equal(up[1].invested, 1200 + 1320);
+  close(up[1].real, 2520 / 1.02 ** 2, 1e-9);
+  assert.equal(up[1].monthly, 110);
+});
+
+test('cagr : rendement annuel moyen entre deux dates', () => {
+  close(cagr([['2010-01-01', 100], ['2020-01-01', 200]]), 2 ** (1 / 10) - 1, 1e-3);
+  assert.equal(cagr([]), null);
 });
