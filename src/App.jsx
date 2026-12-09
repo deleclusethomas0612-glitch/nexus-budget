@@ -1883,16 +1883,42 @@ export default function NexusUltimateCloud() {
                         <div><p className="text-[11px] font-semibold uppercase text-zinc-500">Réserve</p><p className="font-bold text-zinc-200">{eurFmt(v.plan.reserve)}</p></div>
                       </div>
 
-                      {pending.map(({ kind, t }) => (
-                        <div key={`${kind}-${kind === 'buy' ? t.dd : t.mult}`} className={`rounded-tile p-4 flex items-center justify-between gap-3 border ${kind === 'buy' ? 'bg-amber-500/10 border-amber-500/30' : 'bg-emerald-500/10 border-emerald-500/30'}`}>
-                          <p className={`text-sm font-bold ${kind === 'buy' ? 'text-amber-200' : 'text-emerald-200'}`}>
-                            {kind === 'buy'
-                              ? (t.amount > 0 ? `Renfort −${Math.round(t.dd * 100)} % : engage ${eurFmt(t.amount)}` : `Palier −${Math.round(t.dd * 100)} % atteint — réserve vide`)
-                              : `Profit ×${t.mult} : vends ${btcFmt(t.btc)} BTC (≈ ${eurFmt(t.btc * price)})`}
-                          </p>
-                          <button onClick={() => openBtcDone(kind, t)} className={`px-4 py-3 rounded-chip text-[11px] font-semibold uppercase text-black ${kind === 'buy' ? 'bg-amber-500' : 'bg-emerald-500'}`}>Fait</button>
-                        </div>
-                      ))}
+                      {(() => {
+                        // Réserve « courante » au fil des alertes : chaque alerte montre la réserve
+                        // avant → après, en supposant les précédentes faites (ordre affiché).
+                        let res = Math.max(0, v.plan.reserve || 0);
+                        const ath = v.plan.cycle?.ath || v.market.ath;
+                        const fall = ath ? Math.round((1 - price / ath) * 100) : null;
+                        return pending.map(({ kind, t }) => {
+                          const isBuy = kind === 'buy';
+                          const take = isBuy ? Math.min(res, t.amount) : 0;
+                          const gain = isBuy ? 0 : Math.round(t.btc * price);
+                          const before = res;
+                          res = isBuy ? res - take : res + gain;
+                          return (
+                            <div key={`${kind}-${isBuy ? t.dd : t.mult}`} className={`rounded-tile p-4 space-y-3 border ${isBuy ? 'bg-amber-500/10 border-amber-500/30' : 'bg-emerald-500/10 border-emerald-500/30'}`}>
+                              <p className={`text-[11px] font-semibold uppercase tracking-widest ${isBuy ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                {isBuy ? `⚠ Renfort −${Math.round(t.dd * 100)} % déclenché` : `⚠ Prise de profit ×${t.mult} déclenchée`}
+                              </p>
+                              <p className={`text-lg font-black italic leading-tight ${isBuy ? 'text-amber-100' : 'text-emerald-100'}`}>
+                                {isBuy
+                                  ? (take > 0 ? `Prends ${eurFmt(take)} dans ta réserve et achète du BTC` : 'Ta réserve est vide : rien à prendre')
+                                  : `Vends ${btcFmt(t.btc)} BTC (≈ ${eurFmt(gain)}) de ta part active`}
+                              </p>
+                              <p className="text-xs font-semibold text-zinc-300 leading-snug">
+                                {isBuy
+                                  ? (take > 0
+                                    ? `Le BTC est à ${eurFmt(price)}, ${fall} % sous son plus haut (${eurFmt(ath)}). Réserve : ${eurFmt(before)} → ${eurFmt(res)}.`
+                                    : `Le BTC est ${fall} % sous son plus haut. Si tu peux, renforce avec un montant de ta poche ; sinon touche Fait pour noter le palier à 0 €.`)
+                                  : `Le BTC vaut ×${t.mult} ton PRU (${eurFmt(v.plan.pru)}) et la jauge est en zone ${v.zone?.label || '—'}. Les euros encaissés vont dans ta réserve : ${eurFmt(before)} → ${eurFmt(res)}. Ton coffre n'est pas touché.`}
+                              </p>
+                              <button onClick={() => openBtcDone(kind, t)} className={`w-full py-3 rounded-chip text-[11px] font-semibold uppercase text-black ${isBuy ? 'bg-amber-500' : 'bg-emerald-500'}`}>
+                                {isBuy ? (take > 0 ? "C'est fait : j'ai acheté" : 'Noter le palier') : "C'est fait : j'ai vendu"}
+                              </button>
+                            </div>
+                          );
+                        });
+                      })()}
 
                       {(v.next.buy || v.next.sell) && (
                         <div className="space-y-1">
