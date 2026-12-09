@@ -279,6 +279,7 @@ export default function NexusUltimateCloud() {
   const [profileMsg, setProfileMsg] = useState(null); // { where: 'pw' | 'email', ok, text } dans le tiroir Profil
   const [profileBusy, setProfileBusy] = useState(null);
   const [showPw, setShowPw] = useState(false);
+  const [profileView, setProfileView] = useState(''); // sous-page du tiroir profil : '' | 'pw' | 'email'
   const [theme, setThemeState] = useState(readTheme);       // choix : 'dark' | 'light' | 'auto'
   const [resolved, setResolved] = useState(() => resolveTheme(readTheme())); // ce qui est affiché
   const isLight = resolved === 'light';
@@ -641,6 +642,7 @@ export default function NexusUltimateCloud() {
     setForm({ label: '', amount: '', cat: 'fixed', targetAccount: '', startDate: '', pw1: '', pw2: '', newEmail: '' });
     setProfileMsg(null);
     setShowPw(false);
+    setProfileView('');
     setModal({ open: true, type: 'profile', data: null });
   };
   const handlePasswordChange = async (e) => {
@@ -3666,26 +3668,38 @@ export default function NexusUltimateCloud() {
                 <button type="button" onClick={requestClose} aria-label="Fermer" className="ib-solo -mr-3 text-zinc-500"><X size={28} /></button>
               </div>
 
-              {modal.type === 'profile' ? (
-                <div className="space-y-8">
-                  {/* Compte */}
-                  <div className="flex items-center gap-4 bg-black/40 border border-white/10 rounded-tile p-4">
-                    <div aria-hidden="true" className="w-12 h-12 shrink-0 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center text-lg font-black uppercase">{(session?.user?.email || '?')[0]}</div>
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500">Connecté avec</p>
-                      <p className="text-white font-bold truncate">{session?.user?.email}</p>
-                    </div>
-                  </div>
-
-                  {/* Journal des flux (sorti de la barre d'onglets) */}
-                  <button type="button" onClick={() => { setModal({ open: false, type: '', data: null }); goTab('history'); }} className="w-full flex items-center justify-between gap-3 bg-black/40 border border-white/10 rounded-tile p-4 text-left">
-                    <span className="flex items-center gap-3"><HistoryIcon size={18} className="text-slate-300" /><span><span className="block text-sm font-bold text-white">Journal des flux</span><span className="block text-[11px] font-semibold text-zinc-500">{history.filter(h => !h.isArchived).length} opérations actives · archives</span></span></span>
-                    <ChevronRight size={16} className="text-zinc-500" />
+              {modal.type === 'profile' ? (() => {
+                // Réglages en sous-pages : liste groupée, puis une page par réglage (retour ‹ Réglages).
+                // Retour par « Mot de passe oublié » : directement la page du mot de passe, sans retour.
+                const view = modal.data?.recovery ? 'pw' : profileView;
+                const go = (v) => { setProfileMsg(null); setShowPw(false); setProfileView(v); };
+                const row = (key, Icon, tint, title, sub, onClick, last) => (
+                  <button key={key} type="button" onClick={onClick} className={`press w-full flex items-center gap-3 px-4 py-3.5 text-left ${last ? '' : 'border-b border-white/5'}`}>
+                    <span className={`w-9 h-9 shrink-0 rounded-chip flex items-center justify-center ${tint}`}><Icon size={17} /></span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-bold text-white">{title}</span>
+                      {sub && <span className="block text-[11px] font-semibold text-zinc-500 truncate">{sub}</span>}
+                    </span>
+                    <ChevronRight size={16} className="text-zinc-600 shrink-0" />
                   </button>
-
-                  {/* Mot de passe */}
+                );
+                const group = (label, children) => (
+                  <section className="space-y-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 pl-4">{label}</h3>
+                    <div className="bg-black/40 border border-white/10 rounded-tile overflow-hidden">{children}</div>
+                  </section>
+                );
+                if (view === 'pw' || view === 'email') return (
+                  <div className="space-y-6">
+                    {!modal.data?.recovery && (
+                      <button type="button" onClick={() => go('')} className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-emerald-400 hover:text-emerald-300"><ArrowLeft size={16} /> Réglages</button>
+                    )}
+                    <h3 className="flex items-center gap-2 text-lg font-black text-white">
+                      {view === 'pw' ? <><KeyRound size={18} className="text-emerald-400" /> {modal.data?.recovery ? 'Choisis ton nouveau mot de passe' : 'Mot de passe'}</> : <><Mail size={18} className="text-emerald-400" /> Adresse e-mail</>}
+                    </h3>
+                    {view === 'email' && <p className="text-xs text-zinc-500 font-semibold">Actuelle : <span className="text-zinc-300">{session?.user?.email}</span></p>}
+                    {view === 'pw' ? (
                   <form onSubmit={handlePasswordChange} className="space-y-3">
-                    <h3 className="flex items-center gap-2 text-sm font-bold text-white"><KeyRound size={16} className="text-emerald-400" /> {modal.data?.recovery ? 'Choisis ton nouveau mot de passe' : 'Changer le mot de passe'}</h3>
                     <div className="relative">
                       <input type={showPw ? 'text' : 'password'} autoComplete="new-password" placeholder="Nouveau mot de passe" aria-label="Nouveau mot de passe" className="w-full bg-black/50 border border-white/10 rounded-chip p-4 outline-none focus:border-emerald-500 font-semibold text-white pr-14" value={form.pw1 || ''} onChange={e => setForm({ ...form, pw1: e.target.value })} />
                       <button type="button" onClick={() => setShowPw(!showPw)} aria-label={showPw ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} className="ib-solo absolute right-1 top-1/2 -translate-y-1/2 text-zinc-400">{showPw ? <EyeOff size={18} /> : <Eye size={18} />}</button>
@@ -3695,23 +3709,40 @@ export default function NexusUltimateCloud() {
                     {profileMsg?.where === 'pw' && <p role={profileMsg.ok ? 'status' : 'alert'} className={`text-sm font-semibold leading-snug ${profileMsg.ok ? 'text-emerald-400' : 'text-red-400'}`}>{profileMsg.text}</p>}
                     <button type="submit" disabled={profileBusy === 'pw'} className="w-full min-h-[52px] rounded-tile bg-emerald-600 text-white font-black uppercase tracking-tight disabled:opacity-60">{profileBusy === 'pw' ? 'Enregistrement…' : 'Changer le mot de passe'}</button>
                   </form>
-
-                  {/* Adresse e-mail */}
-                  {!modal.data?.recovery && (
+                    ) : (
                   <form onSubmit={handleEmailChange} className="space-y-3">
-                    <h3 className="flex items-center gap-2 text-sm font-bold text-white"><Mail size={16} className="text-emerald-400" /> Changer d'adresse e-mail</h3>
                     <input type="email" autoComplete="email" placeholder="Nouvelle adresse" aria-label="Nouvelle adresse e-mail" className="w-full bg-black/50 border border-white/10 rounded-chip p-4 outline-none focus:border-emerald-500 font-semibold text-white" value={form.newEmail || ''} onChange={e => setForm({ ...form, newEmail: e.target.value })} />
                     <p className="text-xs text-zinc-500 font-medium">Un lien de confirmation part sur la nouvelle adresse.</p>
                     {profileMsg?.where === 'email' && <p role={profileMsg.ok ? 'status' : 'alert'} className={`text-sm font-semibold leading-snug ${profileMsg.ok ? 'text-emerald-400' : 'text-red-400'}`}>{profileMsg.text}</p>}
                     <button type="submit" disabled={profileBusy === 'email'} className="w-full min-h-[52px] rounded-tile border border-white/15 text-white font-black uppercase tracking-tight disabled:opacity-60">{profileBusy === 'email' ? 'Envoi…' : "Changer l'adresse"}</button>
                   </form>
-                  )}
+                    )}
+                  </div>
+                );
+                return (
+                <div className="space-y-7">
+                  {/* Compte */}
+                  <div className="flex items-center gap-4 px-1">
+                    <div aria-hidden="true" className="w-12 h-12 shrink-0 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center text-lg font-black uppercase">{(session?.user?.email || '?')[0]}</div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500">Connecté avec</p>
+                      <p className="text-white font-bold truncate">{session?.user?.email}</p>
+                    </div>
+                  </div>
 
-                  {/* Apparence */}
-                  {!modal.data?.recovery && (
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-bold text-white">Apparence</h3>
-                    <div role="radiogroup" aria-label="Apparence" className="grid grid-cols-3 gap-1 p-1 rounded-chip bg-black/40 border border-white/10">
+                  {group('Mes données', <>
+                    {row('journal', HistoryIcon, 'bg-slate-500/15 text-slate-300', 'Journal des flux', `${history.filter(h => !h.isArchived).length} opérations actives · archives`, () => { setModal({ open: false, type: '', data: null }); goTab('history'); })}
+                    {row('bank', Wallet, 'bg-emerald-500/15 text-emerald-300', 'Compte joint', bankView ? `Solde du jour ${Math.round(bankView.balance).toLocaleString()}€ · repartir du solde de la banque` : 'Suivre le solde en direct', openBank, true)}
+                  </>)}
+
+                  {group('Sécurité', <>
+                    {row('pw', KeyRound, 'bg-emerald-500/15 text-emerald-300', 'Mot de passe', 'Changer le mot de passe', () => go('pw'))}
+                    {row('email', Mail, 'bg-emerald-500/15 text-emerald-300', 'Adresse e-mail', session?.user?.email, () => go('email'), true)}
+                  </>)}
+
+                  <section className="space-y-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500 pl-4">Apparence</h3>
+                    <div role="radiogroup" aria-label="Apparence" className="grid grid-cols-3 gap-1 p-1 rounded-tile bg-black/40 border border-white/10">
                       {[['dark', 'Sombre'], ['light', 'Clair'], ['auto', 'Auto']].map(([id, label]) => (
                         <button
                           key={id}
@@ -3725,16 +3756,17 @@ export default function NexusUltimateCloud() {
                         </button>
                       ))}
                     </div>
-                    <p className="text-xs text-zinc-500 font-medium">Clair : couleurs pastel, plus sobre. Auto suit le réglage du téléphone. Gardé sur cet appareil.</p>
-                  </div>
-                  )}
+                    <p className="text-xs text-zinc-500 font-medium pl-4">Auto suit le téléphone. Gardé sur cet appareil.</p>
+                  </section>
 
                   {/* Déconnexion */}
                   <button type="button" onClick={handleLogout} className="w-full min-h-[52px] rounded-tile border border-red-500/30 text-red-400 font-bold text-sm flex items-center justify-center gap-2">
                     <LogOut size={18} /> Se déconnecter
                   </button>
                 </div>
-              ) : (
+                );
+              })()
+              : (
               <form onSubmit={handleForm} className="space-y-8">
                 {(modal.type === 'due_date' || (modal.type === 'exceptional' && dueDraft.length > 0)) && (
                   <div className="space-y-4">
