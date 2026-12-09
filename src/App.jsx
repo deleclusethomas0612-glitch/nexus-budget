@@ -2771,8 +2771,24 @@ export default function NexusUltimateCloud() {
                   return (
                     <div className="space-y-5">
                       <p className="text-sm font-black italic uppercase text-orange-200 pl-2">{head}</p>
+                      <div className="bg-orange-500/10 border border-orange-500/20 rounded-tile p-4 space-y-2 text-xs text-orange-100/90 font-semibold leading-snug">
+                        <p className="text-[11px] uppercase tracking-widest text-orange-400">Où trouver ces chiffres sur Coinbase</p>
+                        <p>Ouvre <b>Bitcoin</b>, descends jusqu'à l'historique et touche {kind === 'sell' ? 'la vente' : "l'achat"} que tu viens de faire. Le détail affiche :</p>
+                        {kind === 'sell' ? (
+                          <>
+                            <p>• <b>€ encaissés</b> = ce que tu as reçu en euros, <b>frais déjà retirés</b>.</p>
+                            <p>• <b>BTC vendus</b> = la quantité de BTC vendue.</p>
+                          </>
+                        ) : (
+                          <>
+                            <p>• <b>€ investis</b> = le <b>total payé</b>, frais compris (pas le montant hors frais).</p>
+                            <p>• <b>BTC obtenus</b> = la quantité de BTC reçue (ex. 0,00335 BTC).</p>
+                          </>
+                        )}
+                        <p className="text-orange-100/60">Les cases sont pré-remplies avec le conseil et le cours du jour : remplace-les par les vrais chiffres, c'est ce qui rend ton PRU juste.</p>
+                      </div>
                       {[
-                        ['eur', kind === 'sell' ? '€ encaissés' : '€ investis'],
+                        ['eur', kind === 'sell' ? '€ encaissés (frais déduits)' : '€ investis (total payé, frais inclus)'],
                         ['btc', kind === 'sell' ? 'BTC vendus' : 'BTC obtenus'],
                       ].map(([k, lbl]) => (
                         <div key={k} className="space-y-2">
@@ -2787,7 +2803,6 @@ export default function NexusUltimateCloud() {
                           <p>Quantité : {btcFmt(btcAsset.qty)} → {btcFmt(r.qty)} BTC</p>
                         </div>
                       )}
-                      <p className="text-xs text-zinc-400 font-semibold pl-2 leading-snug">Pré-rempli avec le montant conseillé et le cours du jour : corrige avec ce que tu as réellement passé chez ton courtier.</p>
                     </div>
                   );
                 })()}
