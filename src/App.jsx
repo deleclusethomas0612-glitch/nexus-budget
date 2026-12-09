@@ -1060,7 +1060,7 @@ export default function NexusUltimateCloud() {
     if (!price) return;
     let eur = 0, btc = 0;
     if (kind === 'month') { eur = btcView.advice.amount; btc = eur / price; }
-    if (kind === 'buy') { eur = tier.amount; btc = eur / price; }
+    if (kind === 'buy') { eur = tier.amount || tier.pocket || 0; btc = eur / price; }
     if (kind === 'sell') { btc = tier.btc; eur = Math.round(btc * price); }
     setForm({ eur: String(eur), btc: btc ? String(Number(btc.toFixed(8))) : '0' });
     setModal({ open: true, type: 'btc_done', data: { kind, tier } });
@@ -1902,18 +1902,20 @@ export default function NexusUltimateCloud() {
                               </p>
                               <p className={`text-lg font-black italic leading-tight ${isBuy ? 'text-amber-100' : 'text-emerald-100'}`}>
                                 {isBuy
-                                  ? (take > 0 ? `Prends ${eurFmt(take)} dans ta réserve et achète du BTC` : 'Ta réserve est vide : rien à prendre')
+                                  ? (take > 0 ? `Prends ${eurFmt(take)} dans ta réserve et achète du BTC` : t.pocket > 0 ? `Achète ${eurFmt(t.pocket)} de BTC de ta poche` : 'Ta réserve est vide : rien à prendre')
                                   : `Vends ${btcFmt(t.btc)} BTC (≈ ${eurFmt(gain)}) de ta part active`}
                               </p>
                               <p className="text-xs font-semibold text-zinc-300 leading-snug">
                                 {isBuy
                                   ? (take > 0
                                     ? `Le BTC est à ${eurFmt(price)}, ${fall} % sous son plus haut (${eurFmt(ath)}). Réserve : ${eurFmt(before)} → ${eurFmt(res)}.`
-                                    : `Le BTC est ${fall} % sous son plus haut. Si tu peux, renforce avec un montant de ta poche ; sinon touche Fait pour noter le palier à 0 €.`)
+                                    : t.pocket > 0
+                                      ? `Ta réserve est vide : renfort conseillé = ${t.pocketMonths} mois de DCA (${eurFmt(v.plan.dcaBase)} × ${t.pocketMonths}). Le BTC est à ${eurFmt(price)}, ${fall} % sous son plus haut (${eurFmt(ath)}). Si ce n'est pas possible ce mois-ci, note le palier à 0 €.`
+                                      : `Le BTC est ${fall} % sous son plus haut. Touche le bouton pour noter le palier à 0 €.`)
                                   : `Le BTC vaut ×${t.mult} ton PRU (${eurFmt(v.plan.pru)}) et la jauge est en zone ${v.zone?.label || '—'}. Les euros encaissés vont dans ta réserve : ${eurFmt(before)} → ${eurFmt(res)}. Ton coffre n'est pas touché.`}
                               </p>
                               <button onClick={() => openBtcDone(kind, t)} className={`w-full py-3 rounded-chip text-[11px] font-semibold uppercase text-black ${isBuy ? 'bg-amber-500' : 'bg-emerald-500'}`}>
-                                {isBuy ? (take > 0 ? "C'est fait : j'ai acheté" : 'Noter le palier') : "C'est fait : j'ai vendu"}
+                                {isBuy ? (take > 0 || t.pocket > 0 ? "C'est fait : j'ai acheté" : 'Noter le palier') : "C'est fait : j'ai vendu"}
                               </button>
                             </div>
                           );

@@ -22,6 +22,8 @@ export const BUY_TIERS = [
   { dd: 0.55, share: 0.35 },
   { dd: 0.70, share: null },
 ];
+// Réserve vide : renfort conseillé « de ta poche », en mois de DCA de base par palier.
+export const POCKET_MONTHS = { 0.40: 1, 0.55: 2, 0.70: 3 };
 export const SELL_TIERS = [2, 3, 5];   // multiples du PRU
 export const SELL_MIN_MAYER = 1.3;     // la jauge doit aussi être en zone Cher ou au-delà
 export const SELL_SHARE = 1 / 3;       // part de la part active (photographiée) vendue par palier
@@ -101,6 +103,8 @@ export const buyTiers = (plan, market) => {
     dd: t.dd,
     price: Math.round(ath * (1 - t.dd)),
     amount: t.share == null ? reserve : Math.min(reserve, Math.round(num(base) * t.share)),
+    pocket: reserve > 0 ? 0 : Math.round(num(p?.dcaBase) * (POCKET_MONTHS[t.dd] || 0)),
+    pocketMonths: POCKET_MONTHS[t.dd] || 0,
     reached: ath > 0 && dd >= t.dd - 1e-12,
     done: done.includes(t.dd),
   }));

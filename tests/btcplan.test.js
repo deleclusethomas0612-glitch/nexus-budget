@@ -170,3 +170,9 @@ test('updatePlan : réglages après un nouvel ATH → les paliers cochés surviv
   assert.equal(u.cycle.buyBase, 1000);
   assert.deepEqual(u.months, p.months);
 });
+
+test('buyTiers : réserve vide → renfort conseillé de ta poche = 1 / 2 / 3 mois de DCA', () => {
+  const tiers = buyTiers(mk({ reserve: 0 }), market);
+  assert.deepEqual(tiers.map(t => t.pocket), [100, 200, 300]);
+  assert.deepEqual(buyTiers(mk(), market).map(t => t.pocket), [0, 0, 0]);
+});
