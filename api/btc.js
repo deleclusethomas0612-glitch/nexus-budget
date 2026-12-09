@@ -4,7 +4,7 @@
 // BTC-EUR (depuis avril 2015) pour l'ATH, les 200 dernières pour la MM200. Le cours
 // spot Coinbase remplace la dernière clôture s'il répond. Cache CDN 6 h.
 
-import { marketFromCandles } from '../src/btcplan.js';
+import { marketFromCandles, historyFromCandles } from '../src/btcplan.js';
 
 const DAY = 86400;
 const WINDOW = 300 * DAY;
@@ -47,6 +47,9 @@ export default async function handler(req, res) {
   }
 
   const market = marketFromCandles(candles);
+  // Historique du graphe (?days=, défaut 365) : [date, clôture, jauge du jour].
+  const days = Math.min(5000, Math.max(30, Number.parseInt((req.query && req.query.days) || '365', 10) || 365));
+  market.history = historyFromCandles(candles, days);
   try {
     const r = await fetch('https://api.coinbase.com/v2/prices/BTC-EUR/spot', { headers: HEADERS });
     const p = r.ok ? Number.parseFloat((await r.json())?.data?.amount) : NaN;

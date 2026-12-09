@@ -5,8 +5,11 @@
 // Aucune dépendance React : testable par `npm test` (node:test).
 //
 // Forme du plan (rangé dans la ligne BTC de savings_accounts, clé `plan`) :
-// { pru, dcaBase, reserve, soldQty, market, months: { 'YYYY-MM': { zone, planned, eur, btc } },
-//   cycle: { ath, buyDone: [dd], buyBase, sellDone: [mult], sellBase } }
+// { dcaBase, reserve, market, orders: [ordre], cycle: { ath, buyDone: [dd], buyBase, sellDone: [mult], sellBase } }
+// ordre = { id, date 'YYYY-MM-DD', side 'buy'|'sell', eur, btc, kind 'dca'|'renfort'|'profit'|'libre',
+//           ref ('YYYY-MM' | dd | mult | null), planned?, zone?, reserveDelta }
+// PRU, quantité, soldQty et mois pointés sont DÉRIVÉS du journal (derivePlan), jamais stockés.
+// (Plan v1 sans `orders` : champs pru / soldQty / months stockés — migratePlan les retire.)
 
 // Zones de la jauge : borne haute exclusive, multiplicateur du DCA de base.
 export const ZONES = [
@@ -54,6 +57,22 @@ export const marketFromCandles = (candles) => {
   };
 };
 
+// Historique pour le graphe : [[ 'YYYY-MM-DD', clôture, jauge du jour | null ]] des
+// `days` derniers jours, du plus ancien au plus récent. Jauge = clôture ÷ moyenne des
+// 200 clôtures se terminant ce jour-là (null s'il en manque).
+export const historyFromCandles = (candles, days) => {
+  const asc = [...candles].sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let sum = 0;
+  for (let i = 0; i < asc.length; i++) {
+    sum += asc[i][4];
+    if (i >= 200) sum -= asc[i - 200][4];
+    const ma = i >= 199 ? sum / 200 : null;
+    out.push([new Date(asc[i][0] * 1000).toISOString().slice(0, 10), asc[i][4], ma ? asc[i][4] / ma : null]);
+  }
+  return out.slice(-Math.max(1, Math.floor(num(days)) || 365));
+};
+
 export const marketOrCache = (live, plan) => (live
   ? { market: live, stale: false }
   : { market: plan?.market ?? null, stale: true });
@@ -77,14 +96,6 @@ export const pockets = (qty, plan) => {
   const q = Math.max(0, num(qty));
   const vault = (q + num(plan?.soldQty)) * VAULT_SHARE;
   return { vault, active: Math.max(0, q - vault) };
-};
-
-export const weightedPru = (qty, pru, btc, eur) => {
-  const total = num(qty) + num(btc);
-  if (total <= 0) return num(pru);
-  // PRU inconnu (0) sur des BTC déjà détenus : on ne fabrique pas un faux PRU.
-  if (num(pru) <= 0 && num(qty) > 0) return 0;
-  return Math.round(((num(qty) * num(pru) + num(eur)) / total) * 100) / 100;
 };
 
 export const monthAdvice = (plan, market) => {
@@ -150,9 +161,9 @@ export const newPlan = ({ pru, dcaBase, reserve, buyDone = [], sellDone = [] }, 
 // Réglages d'un plan existant : part du cycle synchronisé sur le marché actuel (les
 // cases cochées sont calculées sur cet ATH), garde months / soldQty.
 export const updatePlan = (plan, { pru, dcaBase, reserve, buyDone = [], sellDone = [] }, qty, market) => {
-  const base = syncCycle(plan, market);
+  const base = syncCycle(derivePlan(plan), market);
   const r = Math.max(0, num(reserve));
-  return {
+  return bare({
     ...base,
     pru: num(pru),
     dcaBase: num(dcaBase),
@@ -164,53 +175,138 @@ export const updatePlan = (plan, { pru, dcaBase, reserve, buyDone = [], sellDone
       buyBase: buyDone.length ? (base.cycle?.buyBase ?? r) : null,
       sellBase: sellDone.length ? (base.cycle?.sellBase ?? pockets(qty, base).active) : null,
     },
-  };
+  });
 };
 
-const addOnce =(list, v) => (list || []).includes(v) ? list : [...(list || []), v];
+const addOnce = (list, v) => (list || []).includes(v) ? list : [...(list || []), v];
+const EPS = 1e-12;
 
-export const applyMonth = (plan, qty, market, { month, eur, btc }) => {
-  if (plan?.months?.[month]) return { plan, qty };
-  const p = syncCycle(plan, market);
-  const advice = monthAdvice(p, market);
-  const e = num(eur), b = num(btc);
-  return {
-    qty: num(qty) + b,
-    plan: {
-      ...p,
-      reserve: Math.max(0, num(p.reserve)) + Math.max(0, num(p.dcaBase) - e),
-      pru: b > 0 ? weightedPru(qty, p.pru, b, e) : num(p.pru),
-      months: { ...(p.months || {}), [month]: { zone: advice.zone?.id ?? null, planned: advice.amount, eur: e, btc: b } },
-    },
-  };
+// --- JOURNAL DES ORDRES ---
+
+// Plan v1 (champs stockés) → journal vide. Même référence si déjà migré.
+export const migratePlan = (plan) => {
+  if (!plan || Array.isArray(plan.orders)) return plan;
+  const { pru: _pru, soldQty: _sq, months: _m, ...rest } = plan;
+  return { ...rest, orders: [] };
 };
 
-export const applyBuyTier = (plan, qty, market, { dd, eur, btc }) => {
-  const p = syncCycle(plan, market);
+// Retire les champs dérivés avant stockage (seulement pour un plan à journal).
+const bare = (p) => {
+  if (!p || !Array.isArray(p.orders)) return p;
+  const { pru: _pru, soldQty: _sq, months: _m, ...rest } = p;
+  return rest;
+};
+
+const chrono = (orders) => [...(orders || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : num(a.id) - num(b.id)));
+
+// Quantité, PRU (coût moyen pondéré ; une vente retire btc × PRU du coût), investi,
+// encaissé, plus-value réalisée, BTC vendus.
+export const ordersStats = (orders) => {
+  let qty = 0, cost = 0, invested = 0, proceeds = 0, realized = 0, soldQty = 0;
+  for (const o of chrono(orders)) {
+    const e = num(o.eur), b = num(o.btc);
+    if (o.side === 'sell') {
+      const pru = qty > EPS ? cost / qty : 0;
+      cost -= b * pru;
+      realized += e - b * pru;
+      proceeds += e;
+      soldQty += b;
+      qty -= b;
+    } else {
+      cost += e;
+      invested += e;
+      qty += b;
+    }
+  }
+  if (Math.abs(qty) < EPS) qty = 0;
+  return { qty, pru: qty > EPS ? cost / qty : 0, invested, proceeds, realized, soldQty };
+};
+
+// Plan enrichi des champs dérivés (pru, soldQty, months) attendus par les règles.
+export const derivePlan = (plan) => {
+  if (!plan || !Array.isArray(plan.orders)) return plan;
+  const s = ordersStats(plan.orders);
+  const months = {};
+  for (const o of chrono(plan.orders)) {
+    if (o.kind !== 'dca' || !o.ref) continue;
+    const m = months[o.ref] || { zone: o.zone ?? null, planned: num(o.planned), eur: 0, btc: 0 };
+    months[o.ref] = { ...m, eur: m.eur + num(o.eur), btc: m.btc + num(o.btc) };
+  }
+  return { ...plan, pru: s.pru, soldQty: s.soldQty, months };
+};
+
+// Effet d'un ordre sur la réserve : dca → non-investi crédité ; renfort → débit
+// plafonné à la réserve ; profit → produit crédité ; libre → rien.
+const reserveDeltaFor = (reserve, dcaBase, kind, eur) => {
+  if (kind === 'dca') return Math.max(0, num(dcaBase) - num(eur));
+  if (kind === 'renfort') return -Math.min(Math.max(0, num(reserve)), num(eur));
+  if (kind === 'profit') return num(eur);
+  return 0;
+};
+
+// Ajoute un ordre. null si invalide (montants négatifs, vente au-delà de la quantité).
+export const addOrder = (plan, market, { id, date, side, eur, btc, kind = 'libre', ref = null }) => {
   const e = num(eur), b = num(btc);
+  if (e < 0 || b < 0 || !date) return null;
+  const p = syncCycle(derivePlan(migratePlan(plan)), market);
+  const stats = ordersStats(p.orders);
+  if (side === 'sell' && b > stats.qty + EPS) return null;
   const reserve = Math.max(0, num(p.reserve));
-  return {
-    qty: num(qty) + b,
-    plan: {
-      ...p,
-      reserve: Math.max(0, reserve - e),
-      pru: b > 0 ? weightedPru(qty, p.pru, b, e) : num(p.pru),
-      cycle: { ...p.cycle, buyBase: p.cycle?.buyBase ?? reserve, buyDone: addOnce(p.cycle?.buyDone, dd) },
-    },
-  };
+  const delta = reserveDeltaFor(reserve, p.dcaBase, kind, e);
+  const order = { id: id ?? Date.now(), date, side: side === 'sell' ? 'sell' : 'buy', eur: e, btc: b, kind, ref, reserveDelta: delta };
+  if (kind === 'dca') {
+    const advice = monthAdvice(p, market);
+    order.planned = advice.amount;
+    order.zone = advice.zone?.id ?? null;
+  }
+  let cycle = p.cycle || {};
+  if (kind === 'renfort') cycle = { ...cycle, buyBase: cycle.buyBase ?? reserve, buyDone: addOnce(cycle.buyDone, ref) };
+  if (kind === 'profit') cycle = { ...cycle, sellBase: cycle.sellBase ?? pockets(stats.qty, { soldQty: stats.soldQty }).active, sellDone: addOnce(cycle.sellDone, ref) };
+  return bare({ ...p, reserve: Math.max(0, reserve + delta), orders: [...p.orders, order], cycle });
 };
 
-export const applySell = (plan, qty, market, { mult, eur, btc }) => {
-  const p = syncCycle(plan, market);
+// Corrige date / € / BTC d'un ordre (type et contexte inchangés). null si invalide.
+export const updateOrder = (plan, id, { date, eur, btc }) => {
+  const p = migratePlan(plan);
+  const o = p?.orders.find(x => x.id === id);
   const e = num(eur), b = num(btc);
+  if (!o || e < 0 || b < 0 || !date) return null;
+  const reserve0 = Math.max(0, num(p.reserve) - num(o.reserveDelta));
+  const delta = reserveDeltaFor(reserve0, p.dcaBase, o.kind, e);
+  const orders = p.orders.map(x => (x.id === id ? { ...x, date, eur: e, btc: b, reserveDelta: delta } : x));
+  if (ordersStats(orders).qty < -EPS) return null;
+  return { ...p, orders, reserve: Math.max(0, reserve0 + delta) };
+};
+
+// Supprime un ordre et annule son effet sur la réserve. null si la quantité deviendrait
+// négative. Les paliers restent marqués (on les décoche dans les Réglages).
+export const removeOrder = (plan, id) => {
+  const p = migratePlan(plan);
+  const o = p?.orders.find(x => x.id === id);
+  if (!o) return null;
+  const orders = p.orders.filter(x => x.id !== id);
+  if (ordersStats(orders).qty < -EPS) return null;
+  return { ...p, orders, reserve: Math.max(0, num(p.reserve) - num(o.reserveDelta)) };
+};
+
+// « Bien acheté / bien vendu » : prix moyen payé vs moyenne des clôtures entre le 1er
+// et le dernier achat ; prix moyen de vente vs moyenne entre le 1er achat et la dernière
+// vente. < 0 = acheté moins cher que le marché ; > 0 = vendu plus cher.
+export const verdict = (orders, history) => {
+  const list = chrono(orders).filter(o => num(o.btc) > 0);
+  const buys = list.filter(o => o.side !== 'sell');
+  const sells = list.filter(o => o.side === 'sell');
+  const avgClose = (from, to) => {
+    const w = (history || []).filter(h => h[0] >= from && h[0] <= to);
+    return w.length ? w.reduce((s, h) => s + num(h[1]), 0) / w.length : null;
+  };
+  const avgPrice = (xs) => xs.reduce((s, o) => s + num(o.eur), 0) / xs.reduce((s, o) => s + num(o.btc), 0);
+  if (!buys.length) return { buyGap: null, sellGap: null };
+  const ab = avgClose(buys[0].date, buys[buys.length - 1].date);
+  const as = sells.length ? avgClose(buys[0].date, sells[sells.length - 1].date) : null;
   return {
-    qty: Math.max(0, num(qty) - b),
-    plan: {
-      ...p,
-      reserve: Math.max(0, num(p.reserve)) + e,
-      soldQty: num(p.soldQty) + b,
-      cycle: { ...p.cycle, sellBase: p.cycle?.sellBase ?? pockets(qty, p).active, sellDone: addOnce(p.cycle?.sellDone, mult) },
-    },
+    buyGap: ab ? avgPrice(buys) / ab - 1 : null,
+    sellGap: sells.length && as ? avgPrice(sells) / as - 1 : null,
   };
 };
 
